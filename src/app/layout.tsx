@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist, Geist_Mono, DM_Mono } from "next/font/google";
+import localFont from "next/font/local"
 import "./globals.css";
+import { AppProviders } from "@/contexts";
+import GoogleMapsProvider from "@/contexts/GoogleMaps";
+
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -11,6 +15,23 @@ const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
 });
+
+const dmMono = DM_Mono({
+  weight: ["300", "400", "500"],
+  variable: "--font-dm-mono",
+  subsets: ["latin"],
+});
+
+export const thunder = localFont({
+  src: [
+    {
+      path: '../../public/fonts/thunder_extra_bold.woff2',
+      weight: '700',
+      style: 'normal',
+    },
+  ],
+  variable: '--font-thunder', // Useful for Tailwind CSS
+})
 
 export const metadata: Metadata = {
   title: "Create Next App",
@@ -25,9 +46,13 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        className={`${geistSans.variable} ${geistMono.variable} ${dmMono.variable} ${thunder.variable} antialiased`}
       >
-        {children}
+        <AppProviders>
+            <GoogleMapsProvider>
+              {children}
+            </GoogleMapsProvider>
+        </AppProviders>
       </body>
     </html>
   );

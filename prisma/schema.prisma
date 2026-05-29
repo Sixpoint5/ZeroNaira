@@ -1,0 +1,106 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id         String    @id @default(cuid())
+  email      String    @unique
+  firstname  String?
+  lastname   String?
+  password   String
+  country    String?
+  state      String?
+  city       String?
+  postalcode String?
+  address    String?
+  phone      String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  
+  // Relations
+  products         Product[]  // Products owned by this user
+  claimsCreated    Claims[]   @relation("ClaimCreator")  // Claims this user created
+  claimsReceived   Claims[]   @relation("ProductOwner")  // Claims on this user's products
+  
+  accountNumber String?
+  bankName String?
+  accountName String?
+  bankCode      String?
+  paystackSubaccountCode String?
+}
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  slug        String    @unique
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  products    Product[]
+
+  @@index([slug])
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  price       Float?   // Nullable price field
+  allowAnyPrice Boolean @default(false) // Renamed from allowPrice for clarity
+  images      String[] // Array of image URLs
+  mainImage   String?  // Main product image
+  quantity    Int      @default(0) // Renamed from stock for consistency
+  isAvailable Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  weight      Float?
+  height      Float?
+  width       Float?
+  length      Float?
+  
+  // Relations
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id])
+  
+  claims     Claims[] @relation("ProductClaims") // Claims made on this product
+
+  @@index([userId])
+  @@index([categoryId])
+  @@index([isAvailable])
+  @@index([createdAt])
+}
+
+model Claims {
+  id                String   @id @default(cuid())
+  note              String
+  price             Float?
+  status            String   @default("pending")
+  orderId           String?  // Shipbubble order ID for tracking shipments
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  // Relations
+  productId         String
+  product           Product  @relation("ProductClaims", fields: [productId], references: [id], onDelete: Cascade)
+  
+  claimCreatorId    String   // Person who created/filed the claim
+  claimCreator      User     @relation("ClaimCreator", fields: [claimCreatorId], references: [id], onDelete: Cascade)
+  
+  productOwnerId    String   // Person who owns the product being claimed
+  productOwner      User     @relation("ProductOwner", fields: [productOwnerId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([claimCreatorId])
+  @@index([productOwnerId])
+  @@index([status])
+  @@index([orderId])
+}
+
+
