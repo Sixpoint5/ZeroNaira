@@ -1,9 +1,10 @@
 "use client"
-import { useState, useEffect } from "react"
+import { Suspense, useState, useEffect } from "react"
 import { useAuth } from "@/contexts"
 import { getProductsByUserId, getUserClaims } from "@/app/actions/product"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useToast } from "@/contexts"
+import { koboToNaira } from "@/lib/currency"
 import Image from "next/image"
 
 interface Product {
@@ -29,18 +30,23 @@ interface Claims {
     price: number | null
     status: string
     orderId: string | null
+    paymentStatus?: string | null
+    shippingFeeNaira?: number | null
     createdAt: Date
     updatedAt: Date
     productId: string
     product: Product
 }
 
-export default function MyStuffPage() {
+function MyStuffContent() {
+    const searchParams = useSearchParams()
+    const initialTab =
+        searchParams.get("tab") === "claims" ? "claims" : "products"
     const [products, setProducts] = useState<Product[]>([])
     const [claims, setClaims] = useState<Claims[]>([])
-    const [activeTab, setActiveTab] = useState<"products" | "claims">("products")
+    const [activeTab, setActiveTab] = useState<"products" | "claims">(initialTab)
     const [fetchingProduct, setFetchingProduct] = useState(false)
-    const { user, isLoggedIn, isLoading } = useAuth()
+    const { isLoggedIn, isLoading } = useAuth()
     const toast = useToast()
     const router = useRouter()
 
@@ -49,7 +55,7 @@ export default function MyStuffPage() {
             return
         }
         if (!isLoggedIn) {
-            router.push("/login")
+            router.push("/auth/login")
             return
         }
         const fetchProductsAndClaims = async () => {
@@ -77,7 +83,7 @@ export default function MyStuffPage() {
         }
 
         fetchProductsAndClaims()
-    }, [isLoggedIn, isLoading])
+    }, [isLoggedIn, isLoading, router, toast])
 
 
     if (isLoading || fetchingProduct) {
@@ -253,9 +259,19 @@ export default function MyStuffPage() {
                                                         #{claim.product.category.name.toUpperCase()}
                                                     </p>
                                                 </div>
-                                                <div className={`${getStatusColor(claim.status)} px-3 py-1 rounded-full`}>
+                                                <div
+                                                    className={`${
+                                                        claim.status.toLowerCase() === "approved" &&
+                                                        claim.paymentStatus === "paid"
+                                                            ? "bg-black"
+                                                            : getStatusColor(claim.status)
+                                                    } px-3 py-1 rounded-full`}
+                                                >
                                                     <p className="font-dm-mono text-xs text-white font-600">
-                                                        {claim.status.toUpperCase()}
+                                                        {claim.status.toLowerCase() === "approved" &&
+                                                        claim.paymentStatus === "paid"
+                                                            ? "PAID"
+                                                            : claim.status.toUpperCase()}
                                                     </p>
                                                 </div>
                                             </div>
@@ -274,23 +290,59 @@ export default function MyStuffPage() {
                                             <div className="flex flex-wrap gap-4 text-sm font-dm-mono">
                                                 {claim.price !== null && (
                                                     <p className="text-black">
-                                                        OFFERED: <span className="text-[#A8A8A8]">NGN {claim.price}</span>
+                                                        OFFERED:{" "}
+                                                        <span className="text-[#A8A8A8]">
+                                                            NGN{" "}
+                                                            {(
+                                                                koboToNaira(
+                                                                    claim.price
+                                                                ) ?? 0
+                                                            ).toLocaleString()}
+                                                        </span>
                                                     </p>
                                                 )}
+                                                {typeof claim.shippingFeeNaira ===
+                                                    "number" &&
+                                                    claim.shippingFeeNaira > 0 && (
+                                                        <p className="text-black">
+                                                            SHIPPING:{" "}
+                                                            <span className="text-[#A8A8A8]">
+                                                                NGN{" "}
+                                                                {claim.shippingFeeNaira.toLocaleString()}
+                                                            </span>
+                                                        </p>
+                                                    )}
                                                 <p className="text-black">
                                                     CLAIMED: <span className="text-[#A8A8A8]">{formatDate(claim.createdAt)}</span>
                                                 </p>
                                             </div>
 
-                                            {/* Checkout Button for Approved Claims */}
+                                            {/* Checkout / Complete Shipment Button for Approved Claims */}
                                             {claim.status.toLowerCase() === "approved" && (
                                                 <div className="mt-2">
-                                                    <button
-                                                        onClick={() => router.push(`/checkout/${claim.id}`)}
-                                                        className="w-1/4 bg-black text-white py-3 font-dm-mono text-sm cursor-pointer"
-                                                    >
-                                                        PROCEED TO CHECKOUT
-                                                    </button>
+                                                    {claim.paymentStatus === "paid" ? (
+                                                        <button
+                                                            onClick={() =>
+                                                                router.push(
+                                                                    `/checkout/shipment/${claim.id}`
+                                                                )
+                                                            }
+                                                            className="px-6 bg-black text-white py-3 font-dm-mono font-400 text-xs cursor-pointer hover:bg-[#333] transition-colors"
+                                                        >
+                                                            COMPLETE SHIPMENT
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            onClick={() =>
+                                                                router.push(
+                                                                    `/checkout/${claim.id}`
+                                                                )
+                                                            }
+                                                            className="px-6 bg-black text-white py-3 font-dm-mono font-400 text-xs cursor-pointer hover:bg-[#333] transition-colors"
+                                                        >
+                                                            PROCEED TO CHECKOUT
+                                                        </button>
+                                                    )}
                                                 </div>
                                             )}
 
@@ -299,7 +351,7 @@ export default function MyStuffPage() {
                                                 <div className="mt-2">
                                                     <button
                                                         onClick={() => router.push(`/checkout/shipment/${claim.id}`)}
-                                                        className="w-1/4 bg-black text-white py-3 font-dm-mono text-sm cursor-pointer hover:bg-gray-800 transition-colors"
+                                                        className="px-6 bg-black text-white py-3 font-dm-mono font-400 text-xs cursor-pointer hover:bg-[#333] transition-colors"
                                                     >
                                                         VIEW SHIPMENT
                                                     </button>
@@ -311,7 +363,7 @@ export default function MyStuffPage() {
                                                 <div className="mt-2">
                                                     <button
                                                         onClick={() => router.push(`/checkout/shipment/${claim.id}`)}
-                                                        className="w-1/4 bg-black text-white py-3 font-dm-mono text-sm cursor-pointer hover:bg-gray-800 transition-colors"
+                                                        className="px-6 bg-black text-white py-3 font-dm-mono font-400 text-xs cursor-pointer hover:bg-[#333] transition-colors"
                                                     >
                                                         VIEW DELIVERY
                                                     </button>
@@ -326,5 +378,21 @@ export default function MyStuffPage() {
                 </div>
             )}
         </div>
+    )
+}
+
+export default function MyStuffPage() {
+    return (
+        <Suspense
+            fallback={
+                <div className="flex items-center justify-center min-h-screen">
+                    <p className="font-400 text-sm text-[#A8A8A8] font-dm-mono">
+                        LOADING...
+                    </p>
+                </div>
+            }
+        >
+            <MyStuffContent />
+        </Suspense>
     )
 }

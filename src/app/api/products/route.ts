@@ -1,43 +1,51 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
+import { NextRequest, NextResponse } from "next/server"
+import { prisma } from "@/lib/prisma"
+import type { Prisma } from "@prisma/client"
+
+const ALLOWED_SORT_FIELDS = new Set(["createdAt", "price", "name"])
 
 export async function GET(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams
-        const search = searchParams.get('search') || ''
-        const categoryId = searchParams.get('categoryId') || ''
-        const isAvailable = searchParams.get('isAvailable')
-        const sortBy = searchParams.get('sortBy') || 'createdAt'
-        const sortOrder = searchParams.get('sortOrder') || 'desc'
-        const limit = parseInt(searchParams.get('limit') || '50')
-        const offset = parseInt(searchParams.get('offset') || '0')
+        const search = (searchParams.get("search") || "").trim().slice(0, 120)
+        const categoryId = (searchParams.get("categoryId") || "").trim()
+        const isAvailable = searchParams.get("isAvailable")
+        const rawSortBy = searchParams.get("sortBy") || "createdAt"
+        const sortBy = ALLOWED_SORT_FIELDS.has(rawSortBy)
+            ? rawSortBy
+            : "createdAt"
+        const sortOrder: Prisma.SortOrder =
+            searchParams.get("sortOrder") === "asc" ? "asc" : "desc"
+        const parsedLimit = parseInt(searchParams.get("limit") || "50", 10)
+        const limit = Number.isFinite(parsedLimit)
+            ? Math.min(Math.max(parsedLimit, 1), 50)
+            : 50
+        const parsedOffset = parseInt(searchParams.get("offset") || "0", 10)
+        const offset = Number.isFinite(parsedOffset)
+            ? Math.max(parsedOffset, 0)
+            : 0
 
-        // Build where clause
-        const where: any = {}
+        const where: Prisma.ProductWhereInput = {}
 
-        // Search filter (searches in name and description)
         if (search) {
             where.OR = [
-                { name: { contains: search, mode: 'insensitive' } },
-                { description: { contains: search, mode: 'insensitive' } }
+                { name: { contains: search, mode: "insensitive" } },
+                { description: { contains: search, mode: "insensitive" } },
             ]
         }
 
-        // Category filter
         if (categoryId) {
             where.categoryId = categoryId
         }
 
-        // Availability filter
         if (isAvailable !== null && isAvailable !== undefined) {
-            where.isAvailable = isAvailable === 'true'
+            where.isAvailable = isAvailable === "true"
         }
 
-        // Build orderBy clause
-        const orderBy: any = {}
-        orderBy[sortBy] = sortOrder
+        const orderBy: Prisma.ProductOrderByWithRelationInput = {
+            [sortBy]: sortOrder,
+        }
 
-        // Fetch products
         const [products, total] = await Promise.all([
             prisma.product.findMany({
                 where,
@@ -47,7 +55,7 @@ export async function GET(request: NextRequest) {
                             id: true,
                             name: true,
                             slug: true,
-                        }
+                        },
                     },
                     user: {
                         select: {
@@ -56,27 +64,23 @@ export async function GET(request: NextRequest) {
                             lastname: true,
                             city: true,
                             state: true,
-                        }
+                        },
                     },
                     claims: {
                         select: {
                             id: true,
-                            note: true,
-                            price: true,
                             claimCreatorId: true,
-                            productOwnerId: true,
                             status: true,
                             productId: true,
                             createdAt: true,
-                            updatedAt: true,
-                        }
-                    }
+                        },
+                    },
                 },
                 orderBy,
                 take: limit,
                 skip: offset,
             }),
-            prisma.product.count({ where })
+            prisma.product.count({ where }),
         ])
 
         return NextResponse.json({
@@ -86,16 +90,15 @@ export async function GET(request: NextRequest) {
                 total,
                 limit,
                 offset,
-                hasMore: offset + limit < total
-            }
+                hasMore: offset + limit < total,
+            },
         })
     } catch (error) {
-        console.error('Error fetching products:', error)
+        console.error("Error fetching products:", error)
         return NextResponse.json(
             {
                 success: false,
-                error: 'Failed to fetch products',
-                details: error instanceof Error ? error.message : 'Unknown error'
+                error: "Failed to fetch products",
             },
             { status: 500 }
         )

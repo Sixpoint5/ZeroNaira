@@ -1,9 +1,12 @@
 "use server"
 
-import { cookies } from "next/headers"
 import { prisma } from "@/lib/prisma"
-import { verifyToken } from "@/lib/jwt"
+import { getSessionPayload } from "@/lib/jwt"
 import { nairaToKobo } from "@/lib/currency"
+import {
+    syncClaimPaymentIfPending,
+    syncPendingClaimsForBuyer,
+} from "@/lib/payments"
 
 interface CreateProductData {
     name: string
@@ -28,52 +31,80 @@ export interface CreateClaimData {
     productOwnerId: string
 }
 
+function isAllowedImageUrl(url: string): boolean {
+    if (!url || typeof url !== "string") return false
+    if (url.startsWith("/images/")) return true
+    try {
+        const parsed = new URL(url)
+        return (
+            parsed.protocol === "https:" &&
+            parsed.hostname === "res.cloudinary.com"
+        )
+    } catch {
+        return false
+    }
+}
+
 export async function createProduct(data: CreateProductData) {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
+        const name = (data.name || "").trim().slice(0, 120)
+        const description = (data.description || "").trim().slice(0, 2000)
 
-        // Validate required fields
-        if (!data.name || !data.categoryId || !data.images.length) {
+        if (!name || !data.categoryId || !Array.isArray(data.images) || !data.images.length) {
             return { success: false, error: "Missing required fields" }
         }
 
-        // Validate category exists
+        if (
+            data.images.length > 10 ||
+            !data.images.every(isAllowedImageUrl) ||
+            !isAllowedImageUrl(data.mainImage)
+        ) {
+            return {
+                success: false,
+                error: "Invalid product image URL provided",
+            }
+        }
+
+        const quantity = Math.floor(Number(data.quantity) || 0)
+        if (quantity < 1 || quantity > 10_000) {
+            return {
+                success: false,
+                error: "Quantity must be between 1 and 10,000",
+            }
+        }
+
+        if (data.price !== null && (Number(data.price) < 0 || !Number.isFinite(Number(data.price)))) {
+            return { success: false, error: "Invalid price amount" }
+        }
+
         const category = await prisma.category.findUnique({
-            where: { id: data.categoryId }
+            where: { id: data.categoryId },
         })
 
         if (!category) {
             return { success: false, error: "Invalid category" }
         }
 
-        // Create the product
         const product = await prisma.product.create({
             data: {
-                name: data.name,
-                description: data.description,
+                name,
+                description,
                 categoryId: data.categoryId,
-                price: nairaToKobo(data.price), // Convert Naira to kobo
-                allowAnyPrice: data.allowAnyPrice,
-                quantity: data.quantity,
-                weight: data.weight,
-                height: data.height,
-                width: data.width,
-                length: data.length,
+                price: nairaToKobo(data.price),
+                allowAnyPrice: Boolean(data.allowAnyPrice),
+                quantity,
+                weight: data.weight && data.weight > 0 ? data.weight : undefined,
+                height: data.height && data.height > 0 ? data.height : undefined,
+                width: data.width && data.width > 0 ? data.width : undefined,
+                length: data.length && data.length > 0 ? data.length : undefined,
                 images: data.images,
                 mainImage: data.mainImage,
-                userId: decoded.userId,
+                userId: session.userId,
                 isAvailable: true,
             },
             include: {
@@ -84,9 +115,9 @@ export async function createProduct(data: CreateProductData) {
                         email: true,
                         firstname: true,
                         lastname: true,
-                    }
-                }
-            }
+                    },
+                },
+            },
         })
 
         return {
@@ -99,45 +130,34 @@ export async function createProduct(data: CreateProductData) {
                 category: product.category.name,
                 images: product.images,
                 mainImage: product.mainImage,
-            }
+            },
         }
     } catch (error) {
         console.error("Create product error:", error)
         return {
             success: false,
             error: "Failed to create product",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
 export async function getUserProducts() {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
-
-        // Get user's products
         const products = await prisma.product.findMany({
             where: {
-                userId: decoded.userId
+                userId: session.userId,
             },
             include: {
                 category: true,
             },
             orderBy: {
-                createdAt: 'desc'
-            }
+                createdAt: "desc",
+            },
         })
 
         return { success: true, products }
@@ -146,50 +166,60 @@ export async function getUserProducts() {
         return {
             success: false,
             error: "Failed to fetch products",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
-export async function updateProduct(productId: string, data: Partial<CreateProductData>) {
+export async function updateProduct(
+    productId: string,
+    data: Partial<CreateProductData>
+) {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
-
-        // Check if product exists and belongs to user
         const existingProduct = await prisma.product.findUnique({
-            where: { id: productId }
+            where: { id: productId },
         })
 
         if (!existingProduct) {
             return { success: false, error: "Product not found" }
         }
 
-        if (existingProduct.userId !== decoded.userId) {
+        if (existingProduct.userId !== session.userId) {
             return { success: false, error: "Unauthorized" }
         }
 
-        // Update the product
+        if (
+            data.images &&
+            (data.images.length > 10 || !data.images.every(isAllowedImageUrl))
+        ) {
+            return { success: false, error: "Invalid product image URL" }
+        }
+
+        if (data.mainImage && !isAllowedImageUrl(data.mainImage)) {
+            return { success: false, error: "Invalid main image URL" }
+        }
+
         const product = await prisma.product.update({
             where: { id: productId },
             data: {
-                ...(data.name && { name: data.name }),
-                ...(data.description !== undefined && { description: data.description }),
+                ...(data.name && { name: data.name.trim().slice(0, 120) }),
+                ...(data.description !== undefined && {
+                    description: data.description.trim().slice(0, 2000),
+                }),
                 ...(data.categoryId && { categoryId: data.categoryId }),
-                ...(data.price !== undefined && { price: nairaToKobo(data.price) }), // Convert Naira to kobo
-                ...(data.allowAnyPrice !== undefined && { allowAnyPrice: data.allowAnyPrice }),
-                ...(data.quantity !== undefined && { quantity: data.quantity }),
+                ...(data.price !== undefined && {
+                    price: nairaToKobo(data.price),
+                }),
+                ...(data.allowAnyPrice !== undefined && {
+                    allowAnyPrice: Boolean(data.allowAnyPrice),
+                }),
+                ...(data.quantity !== undefined && {
+                    quantity: Math.max(0, Math.floor(Number(data.quantity) || 0)),
+                }),
                 ...(data.weight !== undefined && { weight: data.weight }),
                 ...(data.height !== undefined && { height: data.height }),
                 ...(data.width !== undefined && { width: data.width }),
@@ -199,7 +229,7 @@ export async function updateProduct(productId: string, data: Partial<CreateProdu
             },
             include: {
                 category: true,
-            }
+            },
         })
 
         return { success: true, product }
@@ -208,43 +238,31 @@ export async function updateProduct(productId: string, data: Partial<CreateProdu
         return {
             success: false,
             error: "Failed to update product",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
 export async function deleteProduct(productId: string) {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
-
-        // Check if product exists and belongs to user
         const existingProduct = await prisma.product.findUnique({
-            where: { id: productId }
+            where: { id: productId },
         })
 
         if (!existingProduct) {
             return { success: false, error: "Product not found" }
         }
 
-        if (existingProduct.userId !== decoded.userId) {
+        if (existingProduct.userId !== session.userId) {
             return { success: false, error: "Unauthorized" }
         }
 
-        // Delete the product
         await prisma.product.delete({
-            where: { id: productId }
+            where: { id: productId },
         })
 
         return { success: true }
@@ -253,75 +271,83 @@ export async function deleteProduct(productId: string) {
         return {
             success: false,
             error: "Failed to delete product",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
 export const getProductsByUserId = async () => {
-    try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
-            return { success: false, error: "Not authenticated" }
-        }
-
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
-
-        // Get user's products
-        const products = await prisma.product.findMany({
-            where: {
-                userId: decoded.userId
-            },
-            include: {
-                category: true
-            },
-            orderBy: {
-                createdAt: 'desc'
-            }
-        })
-
-        return { success: true, products }
-    } catch (error) {
-        console.error("Get user products error:", error)
-        return {
-            success: false,
-            error: "Failed to fetch products",
-            details: error instanceof Error ? error.message : "Unknown error"
-        }
-    }
+    return getUserProducts()
 }
 
 export const createClaim = async (data: CreateClaimData) => {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
+        const trimmedNote = (data.note || "").trim().slice(0, 1000)
+        if (!trimmedNote) {
+            return { success: false, error: "Claim note is required" }
         }
+
+        const product = await prisma.product.findUnique({
+            where: { id: data.productId },
+            select: {
+                id: true,
+                userId: true,
+                isAvailable: true,
+                quantity: true,
+                allowAnyPrice: true,
+                price: true,
+            },
+        })
+
+        if (!product) {
+            return { success: false, error: "Product not found" }
+        }
+
+        if (product.userId === session.userId) {
+            return {
+                success: false,
+                error: "You cannot create a claim on your own product",
+            }
+        }
+
+        if (!product.isAvailable || product.quantity <= 0) {
+            return {
+                success: false,
+                error: "This product is no longer available",
+            }
+        }
+
+        const existingClaim = await prisma.claims.findFirst({
+            where: {
+                productId: product.id,
+                claimCreatorId: session.userId,
+            },
+        })
+
+        if (existingClaim) {
+            return {
+                success: false,
+                error: "You have already submitted a claim for this product",
+            }
+        }
+
+        const offerNaira = Math.max(0, Number(data.price) || 0)
+        const resolvedPriceKobo = product.allowAnyPrice
+            ? nairaToKobo(offerNaira)
+            : product.price ?? 0
 
         const claim = await prisma.claims.create({
             data: {
-                note: data.note,
-                price: nairaToKobo(data.price), // Convert Naira to kobo
-                claimCreatorId: data.claimCreatorId,
-                productOwnerId: data.productOwnerId,
-                productId: data.productId
-            }
+                note: trimmedNote,
+                price: resolvedPriceKobo,
+                claimCreatorId: session.userId,
+                productOwnerId: product.userId,
+                productId: product.id,
+            },
         })
 
         return { success: true, claim }
@@ -330,70 +356,53 @@ export const createClaim = async (data: CreateClaimData) => {
         return {
             success: false,
             error: "Failed to create claim",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
 export const getUserClaims = async () => {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
-
+        // Reconcile any in-flight Bachs sessions in case the user closed checkout before redirect
+        await syncPendingClaimsForBuyer(session.userId)
 
         const claims = await prisma.claims.findMany({
             where: {
-                claimCreatorId: decoded.userId
+                claimCreatorId: session.userId,
             },
             include: {
                 product: {
                     include: {
-                        category: true
-                    }
-                }
-            }
+                        category: true,
+                    },
+                },
+            },
+            orderBy: {
+                createdAt: "desc",
+            },
         })
 
         return { success: true, claims }
-    }
-    catch (error) {
+    } catch (error) {
         console.error("Getting claims error:", error)
         return {
             success: false,
             error: "Failed to get claims",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
 export const getProductByIdForOwner = async (productId: string) => {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
-        }
-
-        // Get the product with claims
         const product = await prisma.product.findUnique({
             where: { id: productId },
             include: {
@@ -409,23 +418,25 @@ export const getProductByIdForOwner = async (productId: string) => {
                                 city: true,
                                 state: true,
                                 country: true,
-                            }
-                        }
+                            },
+                        },
                     },
                     orderBy: {
-                        createdAt: 'desc'
-                    }
-                }
-            }
+                        createdAt: "desc",
+                    },
+                },
+            },
         })
 
         if (!product) {
             return { success: false, error: "Product not found" }
         }
 
-        // Verify the user is the owner
-        if (product.userId !== decoded.userId) {
-            return { success: false, error: "Unauthorized - You don't own this product" }
+        if (product.userId !== session.userId) {
+            return {
+                success: false,
+                error: "Unauthorized - You don't own this product",
+            }
         }
 
         return { success: true, product }
@@ -434,96 +445,138 @@ export const getProductByIdForOwner = async (productId: string) => {
         return {
             success: false,
             error: "Failed to get product",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }
 
 export async function updateClaimStatus(claimId: string, status: string) {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
+        const normalizedStatus = (status || "").trim().toLowerCase()
+        if (!["approved", "rejected", "completed"].includes(normalizedStatus)) {
+            return { success: false, error: "Invalid claim status" }
         }
 
-        // If approving a claim, we need to reduce product quantity
-        if (status === "approved") {
-            // Use a transaction to ensure both operations succeed or fail together
+        if (normalizedStatus === "approved") {
             const result = await prisma.$transaction(async (tx) => {
-                // First, get the claim to find the product
                 const existingClaim = await tx.claims.findUnique({
                     where: { id: claimId },
-                    include: { product: true }
+                    include: { product: true },
                 })
 
                 if (!existingClaim) {
                     throw new Error("Claim not found")
                 }
 
-                // Check if product quantity is greater than 0
+                if (existingClaim.productOwnerId !== session.userId) {
+                    throw new Error("Unauthorized to approve this claim")
+                }
+
+                if (existingClaim.status.toLowerCase() !== "pending") {
+                    throw new Error("Only pending claims can be approved")
+                }
+
                 if (existingClaim.product.quantity <= 0) {
                     throw new Error("Product is out of stock")
                 }
 
-                // Update the claim status
                 const updatedClaim = await tx.claims.update({
                     where: { id: claimId },
-                    data: { status }
+                    data: { status: "approved" },
                 })
 
-                // Reduce product quantity by 1
                 await tx.product.update({
                     where: { id: existingClaim.productId },
                     data: {
                         quantity: { decrement: 1 },
-                        isAvailable: existingClaim.product.quantity - 1 > 0 ? true : false
-                    }
+                        isAvailable: existingClaim.product.quantity - 1 > 0,
+                    },
                 })
 
                 return updatedClaim
             })
 
             return { success: true, claim: result }
-        } else {
-            // For other statuses (rejected, pending, etc.), just update the claim
-            const claim = await prisma.claims.update({
-                where: { id: claimId },
-                data: { status }
-            })
-
-            return { success: true, claim }
         }
+
+        const existingClaim = await prisma.claims.findUnique({
+            where: { id: claimId },
+        })
+
+        if (!existingClaim) {
+            return { success: false, error: "Claim not found" }
+        }
+
+        if (normalizedStatus === "rejected") {
+            if (existingClaim.productOwnerId !== session.userId) {
+                return {
+                    success: false,
+                    error: "Unauthorized to reject this claim",
+                }
+            }
+            if (existingClaim.status.toLowerCase() !== "pending") {
+                return {
+                    success: false,
+                    error: "Only pending claims can be rejected",
+                }
+            }
+        } else if (normalizedStatus === "completed") {
+            const isParticipant =
+                existingClaim.productOwnerId === session.userId ||
+                existingClaim.claimCreatorId === session.userId
+            if (!isParticipant) {
+                return {
+                    success: false,
+                    error: "Unauthorized to update this claim",
+                }
+            }
+            if (existingClaim.status.toLowerCase() !== "shipped") {
+                return {
+                    success: false,
+                    error: "Only shipped claims can be marked completed",
+                }
+            }
+        }
+
+        const claim = await prisma.claims.update({
+            where: { id: claimId },
+            data: { status: normalizedStatus },
+        })
+
+        return { success: true, claim }
     } catch (error) {
         console.error("Update claim status error:", error)
         return {
             success: false,
-            error: "Failed to update claim status",
-            details: error instanceof Error ? error.message : "Unknown error"
+            error:
+                error instanceof Error
+                    ? error.message
+                    : "Failed to update claim status",
         }
     }
 }
 
-export async function getClaimById(claimId: string){
-    try{
+export async function getClaimById(claimId: string) {
+    try {
+        const session = await getSessionPayload()
+        if (!session) {
+            return { success: false, error: "Not authenticated" }
+        }
+
         const claim = await prisma.claims.findUnique({
-            where: {id: claimId},
-            include:{
+            where: { id: claimId },
+            include: {
                 product: {
-                    include:{
-                        category: true
-                    }
+                    include: {
+                        category: true,
+                    },
                 },
                 claimCreator: {
-                    select:{
+                    select: {
                         id: true,
                         address: true,
                         email: true,
@@ -537,11 +590,11 @@ export async function getClaimById(claimId: string){
                         accountNumber: true,
                         accountName: true,
                         bankCode: true,
-                        paystackSubaccountCode: true
-                    }
+                        bachsSubaccountCode: true,
+                    },
                 },
                 productOwner: {
-                    select:{
+                    select: {
                         id: true,
                         address: true,
                         email: true,
@@ -550,47 +603,77 @@ export async function getClaimById(claimId: string){
                         country: true,
                         firstname: true,
                         lastname: true,
-                        phone: true
-                    }
-                }
-            }
+                        phone: true,
+                        bachsSubaccountCode: true,
+                    },
+                },
+            },
         })
 
-        return {success: true, claim}
-    }
-    catch(error){
+        if (!claim) {
+            return { success: false, error: "Claim not found" }
+        }
+
+        if (
+            claim.claimCreatorId !== session.userId &&
+            claim.productOwnerId !== session.userId
+        ) {
+            return { success: false, error: "Unauthorized" }
+        }
+
+        // Reconcile pending Bachs session live before returning claim details
+        if (claim.paymentStatus === "pending" && claim.bachsSessionId) {
+            const synced = await syncClaimPaymentIfPending(claim)
+            if (synced) {
+                claim.paymentStatus = synced
+            }
+        }
+
+        return { success: true, claim }
+    } catch (error) {
         console.error("Getting claim status error:", error)
         return {
             success: false,
-            error: "Failed to update claim status",
-            details: error instanceof Error ? error.message : "Unknown error"
+            error: "Failed to fetch claim details",
         }
     }
 }
 
 export async function updateClaimOrderId(claimId: string, orderId: string) {
     try {
-        // Get the auth token from cookies
-        const cookieStore = await cookies()
-        const token = cookieStore.get("auth-token")
-
-        if (!token) {
+        const session = await getSessionPayload()
+        if (!session) {
             return { success: false, error: "Not authenticated" }
         }
 
-        // Verify the token and get user ID
-        const decoded = await verifyToken(token.value)
-        if (!decoded || !decoded.userId) {
-            return { success: false, error: "Invalid authentication token" }
+        const existingClaim = await prisma.claims.findUnique({
+            where: { id: claimId },
+        })
+
+        if (!existingClaim) {
+            return { success: false, error: "Claim not found" }
         }
 
-        // Update the claim with order ID and status to "shipped"
+        if (
+            existingClaim.claimCreatorId !== session.userId &&
+            existingClaim.productOwnerId !== session.userId
+        ) {
+            return { success: false, error: "Unauthorized" }
+        }
+
+        if (existingClaim.paymentStatus !== "paid") {
+            return {
+                success: false,
+                error: "Payment must be completed before recording shipment",
+            }
+        }
+
         const claim = await prisma.claims.update({
             where: { id: claimId },
             data: {
-                orderId: orderId,
-                status: "shipped"
-            } as any
+                orderId,
+                status: "shipped",
+            },
         })
 
         return { success: true, claim }
@@ -599,7 +682,6 @@ export async function updateClaimOrderId(claimId: string, orderId: string) {
         return {
             success: false,
             error: "Failed to update claim",
-            details: error instanceof Error ? error.message : "Unknown error"
         }
     }
 }

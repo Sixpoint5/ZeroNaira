@@ -1,7 +1,7 @@
 "use client"
 
 import Image from "next/image"
-import { useState, FormEvent } from "react"
+import { useState, useEffect, FormEvent } from "react"
 import { ChangePassword } from "@/app/actions/user"
 import { useAuth } from "@/contexts/AuthContext"
 import Link from "next/link"
@@ -11,9 +11,15 @@ import { useToast } from "@/contexts/ToastContext"
 export default function UpdatePassword() {
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [error, setError] = useState("")
-    const { refreshAuth } = useAuth()
+    const { isLoggedIn, user, isLoading, refreshAuth } = useAuth()
     const router = useRouter()
     const toast = useToast()
+
+    useEffect(() => {
+        if (!isLoading && !isLoggedIn) {
+            router.push("/auth/login")
+        }
+    }, [isLoading, isLoggedIn, router])
 
     const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault()
@@ -29,13 +35,25 @@ export default function UpdatePassword() {
                 await refreshAuth()
                 router.push("/profile")
             } else {
-                toast.error(result.error || "Change password failed")
+                const msg = result.error || "Change password failed"
+                setError(msg)
+                toast.error(msg)
                 setIsSubmitting(false)
             }
         } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Change password failed")
+            toast.error(
+                err instanceof Error ? err.message : "Change password failed"
+            )
             setIsSubmitting(false)
         }
+    }
+
+    if (isLoading) {
+        return (
+            <div className="flex flex-col min-h-screen w-full items-center justify-center">
+                <p className="font-400 text-l text-[#A8A8A8] font-dm-mono">Loading...</p>
+            </div>
+        )
     }
 
     return (
@@ -64,11 +82,19 @@ export default function UpdatePassword() {
                 )}
                 <form onSubmit={handleSubmit} className="flex flex-col gap-2 w-full md:w-3/4 lg:w-3/4 xl:w-1/2 mt-5">
                     <label className="font-400 text-sm text-black font-dm-mono mt-2" htmlFor="email">EMAIL ADDRESS</label>
-                    <input className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none" type="email" name="email" placeholder="Email" required />
+                    <input
+                        className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-gray-100"
+                        type="email"
+                        id="email"
+                        name="email"
+                        value={user?.email || ""}
+                        disabled
+                        readOnly
+                    />
                     <label className="font-400 text-sm text-black font-dm-mono mt-8" htmlFor="oldPassword">OLD PASSWORD</label>
-                    <input className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none" type="password" name="oldPassword" placeholder="Old Password" required />
+                    <input className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none" type="password" id="oldPassword" name="oldPassword" placeholder="Old Password" required />
                     <label className="font-400 text-sm text-black font-dm-mono mt-8" htmlFor="newPassword">NEW PASSWORD</label>
-                    <input className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none" type="password" name="newPassword" placeholder="New Password" required />
+                    <input className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none" type="password" id="newPassword" name="newPassword" placeholder="New Password (min 8 chars)" minLength={8} required />
                     <button className="font-400 text-sm text-white font-dm-mono mt-5 bg-black py-2 cursor-pointer hover:bg-[#333] transition-colors disabled:bg-[#999] disabled:cursor-not-allowed" type="submit" disabled={isSubmitting}>{isSubmitting ? "Updating..." : "Update Password"}</button>
                 </form>
                 <p className="mt-5 font-400 text-sm text-black font-dm-mono">

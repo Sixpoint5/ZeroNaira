@@ -3,6 +3,7 @@ import { useState, useEffect } from "react"
 import { useParams, useRouter } from "next/navigation"
 import { useAuth, useToast } from "@/contexts"
 import { getProductByIdForOwner, deleteProduct, updateClaimStatus } from "@/app/actions/product"
+import { koboToNaira } from "@/lib/currency"
 import Image from "next/image"
 
 interface ClaimCreator {
@@ -20,6 +21,7 @@ interface Claim {
     note: string
     price: number | null
     status: string
+    shippingFeeNaira?: number | null
     createdAt: Date
     updatedAt: Date
     productId: string
@@ -153,6 +155,22 @@ export default function ProductManagementPage() {
     const handleUpdateClaimStatus = async (claimId: string, status: string) => {
         const result = await updateClaimStatus(claimId, status)
         if (result.success) {
+            setProduct((prev) => {
+                if (!prev) return prev
+                const nextQuantity =
+                    status === "approved"
+                        ? Math.max(0, prev.quantity - 1)
+                        : prev.quantity
+                return {
+                    ...prev,
+                    quantity: nextQuantity,
+                    isAvailable:
+                        status === "approved" ? nextQuantity > 0 : prev.isAvailable,
+                    claims: prev.claims.map((c) =>
+                        c.id === claimId ? { ...c, status } : c
+                    ),
+                }
+            })
             toast.success("Claim status updated successfully")
         } else {
             toast.error(result.error || "Failed to update claim status")
@@ -228,7 +246,11 @@ export default function ProductManagementPage() {
                     {/* Price */}
                     <div>
                         <p className="font-400 text-3xl text-black font-dm-mono mb-2">
-                            {product.allowAnyPrice ? "NGN 0+" : product.price ? `NGN ${product.price}` : "FREE"}
+                            {product.allowAnyPrice
+                                ? "NGN 0+"
+                                : product.price
+                                ? `NGN ${(koboToNaira(product.price) ?? 0).toLocaleString()}`
+                                : "FREE"}
                         </p>
                         {product.allowAnyPrice && (
                             <p className="font-400 text-xs text-[#A8A8A8] font-dm-mono">
@@ -375,9 +397,27 @@ export default function ProductManagementPage() {
                                         <div className="flex flex-wrap gap-4 text-sm font-dm-mono">
                                             {claim.price !== null && (
                                                 <p className="text-black">
-                                                    OFFERED: <span className="text-[#A8A8A8]">NGN {claim.price}</span>
+                                                    OFFERED:{" "}
+                                                    <span className="text-[#A8A8A8]">
+                                                        NGN{" "}
+                                                        {(
+                                                            koboToNaira(claim.price) ??
+                                                            0
+                                                        ).toLocaleString()}
+                                                    </span>
                                                 </p>
                                             )}
+                                            {typeof claim.shippingFeeNaira ===
+                                                "number" &&
+                                                claim.shippingFeeNaira > 0 && (
+                                                    <p className="text-black">
+                                                        SHIPPING:{" "}
+                                                        <span className="text-[#A8A8A8]">
+                                                            NGN{" "}
+                                                            {claim.shippingFeeNaira.toLocaleString()}
+                                                        </span>
+                                                    </p>
+                                                )}
                                             <p className="text-black">
                                                 CLAIMED: <span className="text-[#A8A8A8]">{formatDate(claim.createdAt)}</span>
                                             </p>
@@ -388,13 +428,13 @@ export default function ProductManagementPage() {
                                             <div className="flex gap-3 mt-2">
                                                 <button
                                                     onClick={() => handleUpdateClaimStatus(claim.id, "approved")}
-                                                    className="flex-1 bg-green-600 text-white py-2 font-dm-mono text-xs hover:bg-green-700 transition-colors cursor-pointer"
+                                                    className="flex-1 bg-black text-white py-2 font-dm-mono text-xs hover:bg-[#333] transition-colors cursor-pointer"
                                                 >
                                                     APPROVE
                                                 </button>
                                                 <button
                                                     onClick={() => handleUpdateClaimStatus(claim.id, "rejected")}
-                                                    className="flex-1 bg-red-600 text-white py-2 font-dm-mono text-xs hover:bg-red-700 transition-colors cursor-pointer"
+                                                    className="flex-1 bg-white text-black border border-black py-2 font-dm-mono text-xs hover:bg-[#f5f5f5] transition-colors cursor-pointer"
                                                 >
                                                     REJECT
                                                 </button>

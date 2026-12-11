@@ -34,6 +34,7 @@ export async function GET() {
             address: true,
             products: true,
             bankName: true,
+            bankCode: true,
             accountName: true,
             accountNumber: true,
         },

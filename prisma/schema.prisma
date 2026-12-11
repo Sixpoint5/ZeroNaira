@@ -25,12 +25,14 @@ model User {
   products         Product[]  // Products owned by this user
   claimsCreated    Claims[]   @relation("ClaimCreator")  // Claims this user created
   claimsReceived   Claims[]   @relation("ProductOwner")  // Claims on this user's products
+  payouts          Payout[]   @relation("UserPayouts")   // Bank withdrawals requested by this user
   
-  accountNumber String?
-  bankName String?
-  accountName String?
-  bankCode      String?
+  accountNumber          String?
+  bankName               String?
+  accountName            String?
+  bankCode               String?
   paystackSubaccountCode String?
+  bachsSubaccountCode    String?   @unique
 }
 
 model Category {
@@ -78,13 +80,23 @@ model Product {
 }
 
 model Claims {
-  id                String   @id @default(cuid())
-  note              String
-  price             Float?
-  status            String   @default("pending")
-  orderId           String?  // Shipbubble order ID for tracking shipments
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  note                String
+  price               Float?
+  status              String   @default("pending")
+  orderId             String?  // Shipbubble order ID for tracking shipments
+  paymentReference    String?  @unique
+  bachsSessionId      String?
+  bachsPaymentId      String?
+  paymentStatus       String?
+  shippingToken       String?  // Authoritative Shipbubble request_token
+  shippingQuotes      Json?    // Authoritative server-stored courier quotes
+  selectedCourierId   String?
+  selectedServiceCode String?
+  shippingFeeNaira    Float?
+  shipmentData        Json?    // Cached Shipbubble label snapshot (used when sandbox doesn't persist labels)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
   
   // Relations
   productId         String
@@ -101,6 +113,43 @@ model Claims {
   @@index([productOwnerId])
   @@index([status])
   @@index([orderId])
+  @@index([paymentReference])
 }
 
+model Payout {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation("UserPayouts", fields: [userId], references: [id], onDelete: Cascade)
 
+  amount        Int      // Requested withdrawal amount in whole Naira
+  currency      String   @default("NGN")
+  reference     String   @unique
+
+  bankName      String
+  bankCode      String
+  accountNumber String
+  accountName   String
+
+  bachsPayoutId String?
+  status        String   @default("pending") // "pending" | "success" | "failed"
+  failureReason String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([reference])
+}
+
+model WebhookEvent {
+  id        String   @id @default(cuid())
+  eventId   String   @unique
+  eventType String
+  payload   Json
+  processed Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([eventId])
+  @@index([eventType])
+}

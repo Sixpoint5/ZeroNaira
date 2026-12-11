@@ -1,29 +1,15 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
-import { useParams, useRouter } from "next/navigation"
+import { useState, useEffect, useCallback, useRef } from "react"
+import { useParams, useRouter, useSearchParams } from "next/navigation"
 import { useAuth, useToast } from "@/contexts"
 import { getClaimById } from "@/app/actions/product"
-import { initiateShipping } from "@/app/actions/checkout"
-import { initializeOrderPayment } from "@/app/actions/paystack"
+import { initiateClaimShipping } from "@/app/actions/checkout"
+import { initializeOrderPayment } from "@/app/actions/bachs"
 import { koboToNaira } from "@/lib/currency"
 import Image from "next/image"
 
 // Types for shipping
-interface PackageItem {
-  name: string
-  description: string
-  unit_weight: number
-  unit_amount: number
-  quantity: number
-}
-
-interface PackageDimension {
-  length: number
-  width: number
-  height: number
-}
-
 interface Courier {
   courier_id: string | number
   courier_name: string
@@ -83,7 +69,7 @@ interface ClaimCreator {
     accountNumber: string | null
     accountName: string | null
     bankCode: string | null
-    paystackSubaccountCode: string | null
+    bachsSubaccountCode: string | null
 }
 
 interface ProductOwner {
@@ -96,6 +82,7 @@ interface ProductOwner {
     city: string | null
     state: string | null
     country: string | null
+    bachsSubaccountCode?: string | null
 }
 
 interface Claim {
@@ -103,6 +90,8 @@ interface Claim {
     note: string
     price: number | null
     status: string
+    orderId?: string | null
+    paymentStatus?: string | null
     createdAt: Date
     updatedAt: Date
     productId: string
@@ -136,6 +125,7 @@ interface Product {
 export default function CheckoutPage(){
     const params = useParams()
     const router = useRouter()
+    const searchParams = useSearchParams()
     const toast = useToast()
     const { isLoggedIn, isLoading } = useAuth()
     const [loading, setLoading] = useState(true)
@@ -145,97 +135,42 @@ export default function CheckoutPage(){
     const [claimCreator, setClaimCreator] = useState<ClaimCreator>()
     const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
     const [initiatingShipping, setInitiatingShipping] = useState(false)
-    const [requestToken, setRequestToken] = useState("")
-    const [checkoutData, setCheckoutData] = useState<any>(null)
     const [shippingCouriers, setShippingCouriers] = useState<Courier[]>([])
     const [processingPayment, setProcessingPayment] = useState(false)
+    const hasAutoInitiatedShippingRef = useRef(false)
+    const hasShownCancelNoticeRef = useRef(false)
 
-    const PLATFORM_FEE = 50 // ₦50 platform fee
+    const PLATFORM_FEE = 100 // ₦100 platform fee (₦50 Bachs fee + ₦50 ZeroNaira fee)
 
-    // Define handleInitiateShipping with useCallback to avoid recreating it on every render
+    useEffect(() => {
+        if (
+            !hasShownCancelNoticeRef.current &&
+            searchParams.get("status") === "canceled"
+        ) {
+            hasShownCancelNoticeRef.current = true
+            toast.info("Payment was canceled. Select a courier to try again.")
+        }
+    }, [searchParams, toast])
+
     const handleInitiateShipping = useCallback(async () => {
-        if (!claim || !product || !productOwner || !claimCreator) {
-            toast.error("Missing claim or product information")
+        if (!claim) {
+            toast.error("Missing claim information")
             return
         }
 
         setInitiatingShipping(true)
 
         try {
-            // Validate required address information
-            if (!productOwner.phone || !productOwner.address || !productOwner.city || !productOwner.state || !productOwner.country) {
-                toast.error("Product owner address information is incomplete")
-                return
-            }
-
-            if (!claimCreator.phone || !claimCreator.address || !claimCreator.city || !claimCreator.state || !claimCreator.country) {
-                toast.error("Claim creator address information is incomplete")
-                return
-            }
-
-            // Build package items
-            const packageItems: PackageItem[] = [
-                {
-                    name: product.name,
-                    description: product.description || "Product item",
-                    unit_weight: product.weight || 1,
-                    unit_amount: claim.price || 1,
-                    quantity: 1,
-                }
-            ]
-
-            // Build package dimensions (in CM)
-            const packageDimension: PackageDimension = {
-                length: product.length || 10,
-                width: product.width || 10,
-                height: product.height || 10,
-            }
-
-            // Get today's date in yyyy-mm-dd format for pickup
-            const today = new Date()
-            const pickupDate = today.toISOString().split('T')[0]
-
-            // Call initiateShipping with sender (product owner) and receiver (claim creator)
-            const shippingRates = await initiateShipping({
-                sender: {
-                    name: `${productOwner.firstname || ''} ${productOwner.lastname || ''}`.trim(),
-                    email: productOwner.email,
-                    phone: productOwner.phone,
-                    address: `${productOwner.address}, ${productOwner.city}, ${productOwner.state}, ${productOwner.country}`
-                },
-                receiver: {
-                    name: `${claimCreator.firstname || ''} ${claimCreator.lastname || ''}`.trim(),
-                    email: claimCreator.email,
-                    phone: claimCreator.phone,
-                    address: `${claimCreator.address}, ${claimCreator.city}, ${claimCreator.state}, ${claimCreator.country}`,
-                },
-                categorySlug: product.category.slug,
-                pickup_date: pickupDate,
-                package_items: packageItems,
-                package_dimension: packageDimension,
-                service_type: "pickup",
-            })
-
+            const shippingRates = await initiateClaimShipping(claim.id)
             toast.success("Shipping rates fetched successfully")
             setShippingCouriers(shippingRates.couriers)
-            setRequestToken(shippingRates.request_token)
-            setCheckoutData(shippingRates.checkout_data)
-            
-            // Store request token in session storage for shipment page
-            if (claim) {
-                sessionStorage.setItem(`checkout_${claim.id}`, JSON.stringify({
-                    requestToken: shippingRates.request_token,
-                    checkoutData: shippingRates.checkout_data
-                }))
-            }
-
         } catch (error) {
             console.error("Error initiating shipping:", error)
             toast.error(error instanceof Error ? error.message : "Failed to initiate shipping")
         } finally {
             setInitiatingShipping(false)
         }
-    }, [claim, product, productOwner, claimCreator, toast])
+    }, [claim, toast])
 
     // Fetch claim data on mount
     useEffect(()=>{
@@ -243,18 +178,26 @@ export default function CheckoutPage(){
             return
         }
         if (!isLoggedIn) {
-            router.push("/login")
+            router.push("/auth/login")
             return
         }
 
         const fetchClaimInfo = async()=>{
             try{
                 const data = await getClaimById(params.id as string);
-                if(data.success){
-                    setClaim(data.claim!)
-                    setProduct(data.claim?.product)
-                    setProductOwner(data.claim?.productOwner)
-                    setClaimCreator(data.claim?.claimCreator)
+                if(data.success && data.claim){
+                    if (
+                        data.claim.paymentStatus === "paid" ||
+                        data.claim.orderId
+                    ) {
+                        toast.info("Payment already confirmed — opening shipment setup")
+                        router.replace(`/checkout/shipment/${data.claim.id}`)
+                        return
+                    }
+                    setClaim(data.claim)
+                    setProduct(data.claim.product)
+                    setProductOwner(data.claim.productOwner)
+                    setClaimCreator(data.claim.claimCreator)
                 }
             }
             catch(error){
@@ -271,14 +214,22 @@ export default function CheckoutPage(){
             fetchClaimInfo()
         }
 
-    },[isLoading, isLoggedIn, params, router, toast])
+    },[isLoading, isLoggedIn, params.id, router, toast])
 
-    // Auto-initiate shipping when claim data is loaded
+    // Auto-initiate shipping once claim data is loaded
     useEffect(() => {
-        if (!loading && claim && product && productOwner && claimCreator && shippingCouriers.length === 0) {
+        if (
+            !loading &&
+            !hasAutoInitiatedShippingRef.current &&
+            claim &&
+            product &&
+            productOwner &&
+            claimCreator
+        ) {
+            hasAutoInitiatedShippingRef.current = true
             handleInitiateShipping()
         }
-    }, [])
+    }, [loading, claim, product, productOwner, claimCreator, handleInitiateShipping])
 
     if (isLoading || loading) {
         return (
@@ -290,17 +241,6 @@ export default function CheckoutPage(){
 
     const handleSelectCourier = (courier: Courier) => {
         setSelectedCourier(courier)
-        // Store selected courier in session storage for shipment page
-        if (claim) {
-            const storedData = sessionStorage.getItem(`checkout_${claim.id}`)
-            if (storedData) {
-                const data = JSON.parse(storedData)
-                sessionStorage.setItem(`checkout_${claim.id}`, JSON.stringify({
-                    ...data,
-                    selectedCourier: courier
-                }))
-            }
-        }
     }
 
     const calculatePriceBreakdown = () => {
@@ -333,44 +273,52 @@ export default function CheckoutPage(){
         setProcessingPayment(true)
 
         try {
-            // Get the current origin for callback URL
             const origin = typeof window !== 'undefined' ? window.location.origin : ''
-            const callbackUrl = `${origin}/checkout/callback`
 
-            // Convert prices from kobo to Naira for the payment function
-            // Use claim.price (the approved offer price) instead of product.price
-            const productAmountNaira = claim.price ? koboToNaira(claim.price) || 0 : 0
-            const shippingAmountNaira = selectedCourier.total // Shipbubble returns in Naira
-            // const platformFeeNaira = PLATFORM_FEE
-
-            // Initialize the payment
+            // Initialize Bachs hosted checkout session using server-verified courier quote
             const paymentResponse = await initializeOrderPayment({
-                sellerId: productOwner.id,
-                buyerEmail: claimCreator.email,
                 claimId: claim.id,
-                productAmountNaira,
-                shippingAmountNaira: shippingAmountNaira, // Include platform fee in transaction charge
-                callback_url: callbackUrl,
+                courierId: String(selectedCourier.courier_id),
+                serviceCode: selectedCourier.service_code,
+                callbackOrigin: origin,
             })
 
-            // Redirect to Paystack payment page
-            if (paymentResponse.authorization_url) {
-                window.location.href = paymentResponse.authorization_url
+            if (paymentResponse.alreadyPaid && paymentResponse.redirect_url) {
+                toast.success("Payment was already completed!")
+                router.replace(paymentResponse.redirect_url)
+                return
+            }
+
+            if (paymentResponse.checkout_url) {
+                window.location.href = paymentResponse.checkout_url
             } else {
                 toast.error("Failed to initialize payment")
+                setProcessingPayment(false)
             }
         } catch (error) {
             console.error("Error initializing payment:", error)
             toast.error(error instanceof Error ? error.message : "Failed to initialize payment")
-        } finally {
             setProcessingPayment(false)
         }
     }
 
+    const breakdown = calculatePriceBreakdown()
+
     return(
-        <div className="min-h-screen bg-white p-6">
-            <div className="max-w-6xl mx-auto">
-                <h1 className="text-3xl font-bold mb-8 font-dm-mono">Checkout</h1>
+        <div className="min-h-screen bg-white text-black px-6 md:px-10 py-10">
+            <div className="max-w-5xl mx-auto">
+                <div className="flex items-center justify-between mb-10">
+                    <h1 className="font-400 text-2xl text-black font-dm-mono">
+                        CHECKOUT
+                    </h1>
+                    <button
+                        type="button"
+                        onClick={() => router.push("/profile/myStuff?tab=claims")}
+                        className="font-dm-mono font-400 text-sm text-[#A8A8A8] hover:text-black transition-colors cursor-pointer"
+                    >
+                        ← BACK TO CLAIMS
+                    </button>
+                </div>
 
                 {initiatingShipping && (
                     <div className="flex items-center justify-center py-12">
@@ -380,40 +328,54 @@ export default function CheckoutPage(){
 
                 {!initiatingShipping && shippingCouriers.length > 0 && (
                     <div>
-                        <h2 className="text-2xl font-bold mb-6 font-dm-mono">Select a Courier</h2>
+                        <h2 className="font-400 text-base mb-5 font-dm-mono text-black border-b border-[#E5E5E5] pb-2">
+                            SELECT A COURIER
+                        </h2>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                             {shippingCouriers.map((courier) => (
                                 <div
-                                    key={courier.courier_id}
+                                    key={`${courier.courier_id}_${courier.service_code}`}
                                     onClick={() => handleSelectCourier(courier)}
-                                    className={`border-2 rounded-lg p-4 cursor-pointer transition-all ${
-                                        selectedCourier?.courier_id === courier.courier_id
-                                            ? 'border-black bg-gray-50'
-                                            : 'border-gray-200 hover:border-gray-300'
+                                    className={`border p-5 cursor-pointer transition-colors text-black ${
+                                        selectedCourier?.courier_id === courier.courier_id &&
+                                        selectedCourier?.service_code === courier.service_code
+                                            ? 'border-black bg-[#FAFAFA]'
+                                            : 'border-[#E5E5E5] hover:border-black bg-white'
                                     }`}
                                 >
                                     {courier.courier_image && (
-                                        <div className="mb-3 h-12 flex items-center">
+                                        <div className="mb-3 h-10 flex items-center">
                                             <Image
                                                 src={courier.courier_image}
                                                 alt={courier.courier_name}
-                                                width={100}
-                                                height={50}
+                                                width={90}
+                                                height={40}
                                                 className="object-contain"
                                             />
                                         </div>
                                     )}
-                                    <h3 className="font-bold text-lg mb-2 font-dm-mono">{courier.courier_name}</h3>
-                                    <div className="space-y-2 text-sm">
-                                        <p className="font-dm-mono"><span className="font-semibold font-dm-mono">Service:</span> {courier.service_type}</p>
-                                        <p className="font-dm-mono"><span className="font-semibold font-dm-mono">Pickup:</span> {courier.pickup_eta}</p>
-                                        <p className="font-dm-mono"><span className="font-semibold font-dm-mono">Delivery:</span> {courier.delivery_eta}</p>
-                                        <p className="text-lg font-bold text-black mt-3 font-dm-mono">
-                                            ₦{courier.total.toLocaleString()}
+                                    <h3 className="font-400 text-base mb-3 font-dm-mono text-black">
+                                        {courier.courier_name.toUpperCase()}
+                                    </h3>
+                                    <div className="space-y-1.5 text-xs text-black font-dm-mono">
+                                        <p className="text-black">
+                                            <span className="text-[#A8A8A8]">SERVICE:</span>{" "}
+                                            {courier.service_type.toUpperCase()}
+                                        </p>
+                                        <p className="text-black">
+                                            <span className="text-[#A8A8A8]">PICKUP:</span>{" "}
+                                            {courier.pickup_eta.toUpperCase()}
+                                        </p>
+                                        <p className="text-black">
+                                            <span className="text-[#A8A8A8]">DELIVERY:</span>{" "}
+                                            {courier.delivery_eta.toUpperCase()}
+                                        </p>
+                                        <p className="text-base font-400 text-black pt-2">
+                                            NGN {courier.total.toLocaleString()}
                                         </p>
                                         {courier.discount.percentage > 0 && (
-                                            <p className="text-green-600 text-sm font-dm-mono">
-                                                {courier.discount.percentage}% discount applied
+                                            <p className="text-green-700 text-xs">
+                                                {courier.discount.percentage}% DISCOUNT APPLIED
                                             </p>
                                         )}
                                     </div>
@@ -422,47 +384,67 @@ export default function CheckoutPage(){
                         </div>
 
                         {selectedCourier && (
-                            <div className="mt-8 p-6 bg-gray-50 rounded-lg">
-                                <h3 className="text-xl font-bold mb-4 font-dm-mono">Selected Courier</h3>
-                                <div className="grid grid-cols-2 gap-4 mb-6">
+                            <div className="mt-8 p-6 bg-[#FAFAFA] text-black border border-[#E5E5E5]">
+                                <h3 className="font-400 text-base mb-4 font-dm-mono text-black border-b border-[#E5E5E5] pb-2">
+                                    SELECTED COURIER
+                                </h3>
+                                <div className="grid grid-cols-2 gap-4 mb-6 font-dm-mono">
                                     <div>
-                                        <p className="text-sm text-gray-600 font-dm-mono">Courier</p>
-                                        <p className="font-bold font-dm-mono">{selectedCourier.courier_name}</p>
+                                        <p className="text-xs text-[#A8A8A8]">COURIER</p>
+                                        <p className="font-400 text-sm text-black mt-0.5">
+                                            {selectedCourier.courier_name.toUpperCase()}
+                                        </p>
                                     </div>
                                     <div>
-                                        <p className="text-sm text-gray-600 font-dm-mono">Total Cost</p>
-                                        <p className="font-bold text-lg font-dm-mono">₦{selectedCourier.total.toLocaleString()}</p>
+                                        <p className="text-xs text-[#A8A8A8]">DELIVERY COST</p>
+                                        <p className="font-400 text-sm text-black mt-0.5">
+                                            NGN {selectedCourier.total.toLocaleString()}
+                                        </p>
                                     </div>
                                     <div>
-                                        <p className="text-sm text-gray-600 font-dm-mono">Pickup ETA</p>
-                                        <p className="font-bold font-dm-mono">{selectedCourier.pickup_eta}</p>
+                                        <p className="text-xs text-[#A8A8A8]">PICKUP ETA</p>
+                                        <p className="font-400 text-sm text-black mt-0.5">
+                                            {selectedCourier.pickup_eta.toUpperCase()}
+                                        </p>
                                     </div>
                                     <div>
-                                        <p className="text-sm text-gray-600 font-dm-mono">Delivery ETA</p>
-                                        <p className="font-bold font-dm-mono">{selectedCourier.delivery_eta}</p>
+                                        <p className="text-xs text-[#A8A8A8]">DELIVERY ETA</p>
+                                        <p className="font-400 text-sm text-black mt-0.5">
+                                            {selectedCourier.delivery_eta.toUpperCase()}
+                                        </p>
                                     </div>
                                 </div>
 
                                 {/* Price Breakdown */}
-                                {calculatePriceBreakdown() && (
-                                    <div className="mb-6 border-t border-gray-300 pt-6">
-                                        <h4 className="text-lg font-bold mb-4 font-dm-mono">Price Breakdown</h4>
-                                        <div className="space-y-3">
+                                {breakdown && (
+                                    <div className="mb-6 border-t border-[#E5E5E5] pt-5 font-dm-mono">
+                                        <h4 className="font-400 text-sm mb-4 text-black">
+                                            PRICE BREAKDOWN
+                                        </h4>
+                                        <div className="space-y-2.5 text-sm">
                                             <div className="flex justify-between items-center">
-                                                <span className="text-gray-700 font-dm-mono">Product Price:</span>
-                                                <span className="font-bold font-dm-mono">₦{calculatePriceBreakdown()!.productAmount.toLocaleString()}</span>
+                                                <span className="text-xs text-[#666]">PRODUCT PRICE</span>
+                                                <span className="font-400 text-black">
+                                                    NGN {breakdown.productAmount.toLocaleString()}
+                                                </span>
                                             </div>
                                             <div className="flex justify-between items-center">
-                                                <span className="text-gray-700 font-dm-mono">Delivery Fee:</span>
-                                                <span className="font-bold font-dm-mono">₦{calculatePriceBreakdown()!.deliveryFee.toLocaleString()}</span>
+                                                <span className="text-xs text-[#666]">DELIVERY FEE</span>
+                                                <span className="font-400 text-black">
+                                                    NGN {breakdown.deliveryFee.toLocaleString()}
+                                                </span>
                                             </div>
                                             <div className="flex justify-between items-center">
-                                                <span className="text-gray-700 font-dm-mono">Platform Fee:</span>
-                                                <span className="font-bold font-dm-mono">₦{calculatePriceBreakdown()!.platformFee.toLocaleString()}</span>
+                                                <span className="text-xs text-[#666]">PLATFORM FEE</span>
+                                                <span className="font-400 text-black">
+                                                    NGN {breakdown.platformFee.toLocaleString()}
+                                                </span>
                                             </div>
-                                            <div className="flex justify-between items-center border-t border-gray-300 pt-3 mt-3">
-                                                <span className="text-lg font-bold font-dm-mono">Total Amount:</span>
-                                                <span className="text-lg font-bold text-black font-dm-mono">₦{calculatePriceBreakdown()!.total.toLocaleString()}</span>
+                                            <div className="flex justify-between items-center border-t border-[#E5E5E5] pt-3 mt-3">
+                                                <span className="text-sm font-400 text-black">TOTAL AMOUNT</span>
+                                                <span className="text-base font-400 text-black">
+                                                    NGN {breakdown.total.toLocaleString()}
+                                                </span>
                                             </div>
                                         </div>
                                     </div>
@@ -471,9 +453,9 @@ export default function CheckoutPage(){
                                 <button
                                     onClick={handleProceedToPayment}
                                     disabled={processingPayment}
-                                    className="w-full bg-black text-white py-3 rounded-lg font-bold hover:bg-gray-800 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed font-dm-mono"
+                                    className="w-full bg-black text-white py-3 font-400 text-xs hover:bg-[#333] transition-colors disabled:bg-[#999] disabled:cursor-not-allowed font-dm-mono cursor-pointer"
                                 >
-                                    {processingPayment ? "Processing Payment..." : "Proceed to Payment"}
+                                    {processingPayment ? "REDIRECTING TO BACHS..." : "PROCEED TO PAYMENT"}
                                 </button>
                             </div>
                         )}
@@ -481,13 +463,15 @@ export default function CheckoutPage(){
                 )}
 
                 {!initiatingShipping && shippingCouriers.length === 0 && !loading && (
-                    <div className="text-center py-12">
-                        <p className="text-gray-600 mb-4 font-dm-mono">No couriers available for this shipment</p>
+                    <div className="text-center py-12 border border-[#E5E5E5]">
+                        <p className="text-[#666] text-sm mb-4 font-dm-mono">
+                            NO COURIERS AVAILABLE FOR THIS SHIPMENT
+                        </p>
                         <button
                             onClick={() => handleInitiateShipping()}
-                            className="px-6 py-2 bg-black text-white rounded-lg hover:bg-gray-800 transition-colors font-dm-mono"
+                            className="px-6 py-3 bg-black text-white font-400 text-xs hover:bg-[#333] transition-colors font-dm-mono cursor-pointer"
                         >
-                            Try Again
+                            TRY AGAIN
                         </button>
                     </div>
                 )}

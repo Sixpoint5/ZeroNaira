@@ -1,63 +1,88 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { Suspense, useEffect, useRef, useState } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
 import { useToast } from "@/contexts"
-import { verifyTransaction } from "@/app/actions/paystack"
+import { verifyOrderPayment } from "@/app/actions/bachs"
 
-export default function CallbackPage() {
+function CallbackContent() {
     const searchParams = useSearchParams()
     const router = useRouter()
     const toast = useToast()
     const [verifying, setVerifying] = useState(true)
     const [status, setStatus] = useState<"success" | "failed" | "verifying">("verifying")
     const [reference, setReference] = useState<string>("")
+    const hasVerifiedRef = useRef(false)
 
     useEffect(() => {
-        const verifyPayment = async () => {
-            try {
-                const ref = searchParams.get("reference")
+        if (hasVerifiedRef.current) return
+        hasVerifiedRef.current = true
 
-                if (!ref) {
-                    setStatus("failed")
-                    toast.error("No payment reference found")
-                    setVerifying(false)
-                    return
+        const verifyPayment = async () => {
+            const ref = searchParams.get("reference") || searchParams.get("ref")
+            const claimIdParam = searchParams.get("claimId")
+
+            if (!ref) {
+                setStatus("failed")
+                toast.error("No payment reference found")
+                setVerifying(false)
+                return
+            }
+
+            setReference(ref)
+
+            try {
+                let result = await verifyOrderPayment(ref, claimIdParam)
+
+                // Retry up to 3 times if Bachs checkout session is still settling
+                let attempts = 0
+                while (result.status === "pending" && attempts < 3) {
+                    attempts += 1
+                    await new Promise((resolve) => setTimeout(resolve, 2000))
+                    result = await verifyOrderPayment(ref, claimIdParam)
                 }
 
-                setReference(ref)
-
-                // Verify the transaction with Paystack
-                const result = await verifyTransaction(ref)
-
-                if (result.status === "success") {
+                if (result.status === "success" && result.claimId) {
                     setStatus("success")
                     toast.success("Payment successful!")
+                    setVerifying(false)
 
-                    // Redirect to shipment page after 1.5 seconds
                     setTimeout(() => {
-                        router.push(`/checkout/shipment/${result.metadata.claim_id}?reference=${ref}`)
+                        router.push(
+                            `/checkout/shipment/${result.claimId}?reference=${encodeURIComponent(
+                                result.reference || ref
+                            )}`
+                        )
                     }, 1500)
                 } else {
                     setStatus("failed")
                     toast.error("Payment verification failed")
+                    setVerifying(false)
 
-                    // Redirect to checkout after 2 seconds
+                    const fallbackUrl =
+                        result.claimId || claimIdParam
+                            ? `/checkout/${result.claimId || claimIdParam}`
+                            : "/profile/myStuff"
                     setTimeout(() => {
-                        router.back()
+                        router.push(fallbackUrl)
                     }, 2000)
                 }
             } catch (error) {
                 console.error("Payment verification error:", error)
                 setStatus("failed")
-                toast.error(error instanceof Error ? error.message : "Payment verification failed")
-
-                // Redirect to checkout after 2 seconds
-                setTimeout(() => {
-                    router.back()
-                }, 2000)
-            } finally {
+                toast.error(
+                    error instanceof Error
+                        ? error.message
+                        : "Payment verification failed"
+                )
                 setVerifying(false)
+
+                const fallbackUrl = claimIdParam
+                    ? `/checkout/${claimIdParam}`
+                    : "/profile/myStuff"
+                setTimeout(() => {
+                    router.push(fallbackUrl)
+                }, 2000)
             }
         }
 
@@ -65,17 +90,14 @@ export default function CallbackPage() {
     }, [searchParams, router, toast])
 
     return (
-        <div className="min-h-screen bg-gradient-to-br from-white to-gray-50 flex items-center justify-center p-6">
+        <div className="min-h-screen bg-gradient-to-br from-white to-gray-50 text-black flex items-center justify-center p-6">
             <div className="max-w-md w-full">
                 {verifying && (
                     <div className="text-center">
                         <div className="mb-8 flex justify-center">
                             <div className="relative w-20 h-20">
-                                {/* Outer rotating circle */}
                                 <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-black border-r-black animate-spin"></div>
-                                {/* Inner pulsing circle */}
                                 <div className="absolute inset-2 rounded-full border-2 border-gray-200 animate-pulse"></div>
-                                {/* Center dot */}
                                 <div className="absolute inset-0 flex items-center justify-center">
                                     <div className="w-2 h-2 bg-black rounded-full"></div>
                                 </div>
@@ -83,7 +105,7 @@ export default function CallbackPage() {
                         </div>
                         <h1 className="text-2xl font-bold mb-2 font-dm-mono">Verifying Payment</h1>
                         <p className="text-gray-600 font-dm-mono text-sm">
-                            Please wait while we verify your payment...
+                            Please wait while we confirm your Bachs payment...
                         </p>
                         {reference && (
                             <p className="text-gray-400 font-dm-mono text-xs mt-4">
@@ -97,9 +119,7 @@ export default function CallbackPage() {
                     <div className="text-center animate-in fade-in duration-500">
                         <div className="mb-8 flex justify-center">
                             <div className="relative w-20 h-20">
-                                {/* Success circle background */}
                                 <div className="absolute inset-0 rounded-full bg-green-100 animate-in scale-in duration-500"></div>
-                                {/* Checkmark */}
                                 <div className="absolute inset-0 flex items-center justify-center">
                                     <svg
                                         className="w-10 h-10 text-green-600 animate-in scale-in duration-700"
@@ -135,9 +155,7 @@ export default function CallbackPage() {
                     <div className="text-center animate-in fade-in duration-500">
                         <div className="mb-8 flex justify-center">
                             <div className="relative w-20 h-20">
-                                {/* Error circle background */}
                                 <div className="absolute inset-0 rounded-full bg-red-100 animate-in scale-in duration-500"></div>
-                                {/* X mark */}
                                 <div className="absolute inset-0 flex items-center justify-center">
                                     <svg
                                         className="w-10 h-10 text-red-600 animate-in scale-in duration-700"
@@ -170,5 +188,19 @@ export default function CallbackPage() {
                 )}
             </div>
         </div>
+    )
+}
+
+export default function CallbackPage() {
+    return (
+        <Suspense
+            fallback={
+                <div className="min-h-screen flex items-center justify-center p-6">
+                    <p className="font-dm-mono text-sm text-[#A8A8A8]">VERIFYING PAYMENT...</p>
+                </div>
+            }
+        >
+            <CallbackContent />
+        </Suspense>
     )
 }

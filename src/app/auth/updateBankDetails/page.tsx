@@ -1,7 +1,7 @@
 "use client"
 
 import Image from "next/image"
-import { useState, useEffect, FormEvent } from "react"
+import { useState, useEffect, useRef, FormEvent } from "react"
 import { updateBankDetails, getBanks, verifyBankAccount } from "@/app/actions/user"
 import { useAuth } from "@/contexts/AuthContext"
 import Link from "next/link"
@@ -10,10 +10,8 @@ import { useToast } from "@/contexts/ToastContext"
 
 interface Bank {
     name: string
-    slug: string
     code: string
-    ussd: string
-    logo: string
+    slug?: string
 }
 
 export default function UpdateBankDetails() {
@@ -37,18 +35,18 @@ export default function UpdateBankDetails() {
     // Banks data
     const [banks, setBanks] = useState<Bank[]>([])
     const [isLoadingBanks, setIsLoadingBanks] = useState(true)
+    const hasInitializedRef = useRef(false)
 
     // Load banks on mount
     useEffect(() => {
         const loadBanks = async () => {
             try {
                 const banksData = await getBanks()
-                console.log(banksData)
                 if (Array.isArray(banksData)) {
                     setBanks(banksData)
                 }
-            } catch (error) {
-                console.error("Failed to load banks:", error)
+            } catch (err) {
+                console.error("Failed to load banks:", err)
                 toast.error("Failed to load banks list")
             } finally {
                 setIsLoadingBanks(false)
@@ -56,9 +54,9 @@ export default function UpdateBankDetails() {
         }
 
         loadBanks()
-    }, [])
+    }, [toast])
 
-    // Load user data on mount
+    // Load user data once auth resolves
     useEffect(() => {
         if (isLoading) return
         if (!isLoggedIn) {
@@ -66,18 +64,32 @@ export default function UpdateBankDetails() {
             return
         }
 
-        // Pre-populate with user's current data
-        if (user) {
+        if (user && !hasInitializedRef.current) {
+            hasInitializedRef.current = true
             setEmail(user.email || "")
             setAccountNumber(user.accountNumber || "")
             setBankName(user.bankName || "")
+            setBankCode(user.bankCode || "")
             setAccountName(user.accountName || "")
-            // If user already has bank details, mark as verified
             if (user.accountNumber && user.bankName && user.accountName) {
                 setIsVerified(true)
             }
         }
     }, [isLoggedIn, user, router, isLoading])
+
+    // Match bankCode by bankName if user didn't have bankCode saved yet
+    useEffect(() => {
+        if (!bankCode && bankName && banks.length > 0) {
+            const match = banks.find(
+                (b) =>
+                    b.name.toLowerCase().includes(bankName.toLowerCase()) ||
+                    bankName.toLowerCase().includes(b.name.toLowerCase())
+            )
+            if (match) {
+                setBankCode(match.code)
+            }
+        }
+    }, [bankCode, bankName, banks])
 
     const handleBankChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         const selectedBank = banks.find((b) => b.code === e.target.value)
@@ -104,7 +116,7 @@ export default function UpdateBankDetails() {
                 toast.error(result.message || "Failed to verify account")
                 setIsVerified(false)
             }
-        } catch (err) {
+        } catch {
             toast.error("Failed to verify account")
             setIsVerified(false)
         } finally {
@@ -124,11 +136,11 @@ export default function UpdateBankDetails() {
         setError("")
 
         try {
-            // Create FormData and submit
             const formData = new FormData()
             formData.append("email", email)
             formData.append("accountNumber", accountNumber)
             formData.append("bankName", bankName)
+            formData.append("bankCode", bankCode)
             formData.append("accountName", accountName)
 
             const result = await updateBankDetails(formData)
@@ -202,7 +214,7 @@ export default function UpdateBankDetails() {
                         BANK NAME
                     </label>
                     <select
-                        className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer"
+                        className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
                         id="bankName"
                         name="bankName"
                         value={bankCode}

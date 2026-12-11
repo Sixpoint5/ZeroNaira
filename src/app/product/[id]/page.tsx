@@ -6,7 +6,9 @@ import type { CreateClaimData } from "@/app/actions/product"
 import { useParams, useRouter } from "next/navigation"
 import { useAuth } from "@/contexts/AuthContext"
 import Image from "next/image"
+import Link from "next/link"
 import { useToast } from "@/contexts"
+import { koboToNaira } from "@/lib/currency"
 
 interface Claims {
     id: string
@@ -44,7 +46,7 @@ interface Product {
         id: string
         firstname: string | null
         lastname: string | null
-        email: string
+        email?: string
         city: string | null
         state: string | null
         country: string | null
@@ -62,7 +64,7 @@ export default function ProductPage() {
     const [selectedImage, setSelectedImage] = useState<string>("")
     const [offerPrice, setOfferPrice] = useState("")
     const [note, setNote] = useState<string>("")
-    const { isLoggedIn, user } = useAuth()
+    const { isLoggedIn, user, isLoading: isAuthLoading } = useAuth()
 
     useEffect(() => {
         const fetchProduct = async () => {
@@ -91,43 +93,67 @@ export default function ProductPage() {
         }
     }, [params.id, router, toast])
 
+    const isOwner = Boolean(user?.id && product?.user.id === user.id)
+    const hasExistingClaim = Boolean(
+        user?.id && product?.claims?.some((claim) => claim.claimCreatorId === user.id)
+    )
+
     const handleClaim = async () => {
-        if (product?.allowAnyPrice && !offerPrice) {
+        if (!product) return
+
+        if (!isLoggedIn || !user) {
+            toast.info("Login to claim an item")
+            return
+        }
+
+        if (product.user.id === user.id) {
+            toast.error("You cannot create a claim on your own product")
+            return
+        }
+
+        if (hasExistingClaim) {
+            toast.info("You have already submitted a claim for this item")
+            return
+        }
+
+        if (product.allowAnyPrice && !offerPrice) {
             toast.error("Please enter your offer price")
             return
         }
 
-        if (!note) {
+        if (!note.trim()) {
             toast.error("Please add a note to your claim")
-            return
-        }
-
-        if (!isLoggedIn) {
-            toast.info("Login to claim an item")
             return
         }
 
         setIsClaiming(true)
 
-        const claimData: CreateClaimData = {
-            note,
-            price: Number(offerPrice),
-            claimCreatorId: user!.id,
-            productOwnerId: product!.user.id,
-            productId: product!.id
-        }
+        try {
+            const claimData: CreateClaimData = {
+                note: note.trim(),
+                price: Number(offerPrice),
+                claimCreatorId: user.id,
+                productOwnerId: product.user.id,
+                productId: product.id,
+            }
 
-        const result = await createClaim(claimData)
+            const result = await createClaim(claimData)
 
-        if (result.success) {
-            toast.success("Claim created successfully")
-            router.push("/")
-        } else {
-            toast.error(result.error || "Failed to create claim")
+            if (result.success) {
+                toast.success("Claim created successfully")
+                router.push("/")
+            } else {
+                toast.error(result.error || "Failed to create claim")
+            }
+        } catch (error) {
+            console.error("Error creating claim:", error)
+            toast.error("Failed to create claim")
+        } finally {
+            setIsClaiming(false)
         }
     }
 
-    if (loading) {
+    if (loading || isAuthLoading) {
         return (
             <div className="flex items-center justify-center min-h-screen">
                 <p className="font-400 text-sm text-[#A8A8A8] font-dm-mono">LOADING...</p>
@@ -139,9 +165,10 @@ export default function ProductPage() {
         return null
     }
 
-    const displayName = product.user.firstname && product.user.lastname
-        ? `${product.user.firstname} ${product.user.lastname}`
-        : product.user.email
+    const displayName =
+        [product.user.firstname, product.user.lastname]
+            .filter(Boolean)
+            .join(" ") || "ZERONAIRA GIFTER"
 
     return (
         <div className="flex flex-col min-h-screen px-10 md:px-10 lg:px-10 xl:px-80 2xl:px-100 py-10">
@@ -207,7 +234,11 @@ export default function ProductPage() {
                     {/* Price */}
                     <div>
                         <p className="font-400 text-3xl text-black font-dm-mono mb-2">
-                            {product.allowAnyPrice ? "NGN 0+" : product.price ? `NGN ${product.price}` : "FREE"}
+                            {product.allowAnyPrice
+                                ? "NGN 0+"
+                                : product.price
+                                ? `NGN ${(koboToNaira(product.price) ?? 0).toLocaleString()}`
+                                : "FREE"}
                         </p>
                     </div>
 
@@ -249,48 +280,73 @@ export default function ProductPage() {
                         </div>
                     )}
 
-                    {/* Offer Price Input (only if allowAnyPrice) */}
-                    {product.allowAnyPrice && (
-                        <div>
-                            <label className="font-400 text-sm text-black font-dm-mono block mb-2">
-                                NAME A FAIR PRICE
-                            </label>
-                            <input
-                                type="number"
-                                value={offerPrice}
-                                onChange={(e) => setOfferPrice(e.target.value)}
-                                placeholder="0"
-                                min="0"
-                                className="w-full border border-[#CFCFCF] px-3 py-2 outline-none font-dm-mono text-sm placeholder:text-[#CFCFCF] text-black"
-                            />
+                    {/* Owner View vs Claim Creation Form */}
+                    {isOwner ? (
+                        <div className="border border-[#E5E5E5] bg-[#FAFAFA] p-4 flex flex-col gap-3">
+                            <p className="font-400 text-xs text-[#666] font-dm-mono">
+                                YOU LISTED THIS ITEM. PRODUCT CREATORS CANNOT SUBMIT CLAIMS ON THEIR OWN ITEMS.
+                            </p>
+                            <Link
+                                href={`/profile/myStuff/${product.id}`}
+                                className="w-full bg-black text-white py-3 font-dm-mono text-sm text-center hover:bg-gray-800 transition-colors"
+                            >
+                                MANAGE PRODUCT ({product.claims?.length ?? 0} CLAIMS)
+                            </Link>
                         </div>
+                    ) : (
+                        <>
+                            {/* Offer Price Input (only if allowAnyPrice) */}
+                            {product.allowAnyPrice && !hasExistingClaim && (
+                                <div>
+                                    <label className="font-400 text-sm text-black font-dm-mono block mb-2">
+                                        NAME A FAIR PRICE
+                                    </label>
+                                    <input
+                                        type="number"
+                                        value={offerPrice}
+                                        onChange={(e) => setOfferPrice(e.target.value)}
+                                        placeholder="0"
+                                        min="0"
+                                        className="w-full border border-[#CFCFCF] px-3 py-2 outline-none font-dm-mono text-sm placeholder:text-[#CFCFCF] text-black"
+                                    />
+                                </div>
+                            )}
+
+                            {!hasExistingClaim && (
+                                <div>
+                                    <label className="font-400 text-sm text-black font-dm-mono block mb-2">
+                                        NOTE TO GIFTER
+                                    </label>
+                                    <textarea
+                                        value={note}
+                                        onChange={(e) => setNote(e.target.value)}
+                                        placeholder="Enter your note"
+                                        className="w-full border border-[#CFCFCF] px-3 py-2 outline-none font-dm-mono text-sm placeholder:text-[#CFCFCF] text-black"
+                                    />
+                                </div>
+                            )}
+
+                            {/* Claim Button */}
+                            <button
+                                onClick={handleClaim}
+                                disabled={!product.isAvailable || hasExistingClaim || isClaiming}
+                                className="w-full bg-black text-white py-3 font-dm-mono text-sm hover:bg-gray-800 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                                {!product.isAvailable
+                                    ? "UNAVAILABLE"
+                                    : hasExistingClaim
+                                    ? "ALREADY CLAIMED"
+                                    : isClaiming
+                                    ? "CLAIMING..."
+                                    : "CLAIM"}
+                            </button>
+
+                            {/* Delivery Info */}
+                            <p className="font-400 text-xs text-[#A8A8A8] font-dm-mono text-center">
+                                DELIVERY CHARGES ARE PAID AT CHECKOUT
+                            </p>
+                        </>
                     )}
-
-                    <div>
-                        <label className="font-400 text-sm text-black font-dm-mono block mb-2">
-                            NOTE TO GIFTER
-                        </label>
-                        <textarea
-                            value={note}
-                            onChange={(e) => setNote(e.target.value)}
-                            placeholder="Enter your note"
-                            className="w-full border border-[#CFCFCF] px-3 py-2 outline-none font-dm-mono text-sm placeholder:text-[#CFCFCF] text-black"
-                        />
-                    </div>
-
-                    {/* Claim Button */}
-                    <button
-                        onClick={handleClaim}
-                        disabled={!product.isAvailable || product.user.id === user?.id || product?.claims?.some((claim) => claim.claimCreatorId === user?.id)}
-                        className="w-full bg-black text-white py-3 font-dm-mono text-sm hover:bg-gray-800 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                        {product.isAvailable ? isClaiming ? "CLAIMING..." : "CLAIM" : "UNAVAILABLE"}
-                    </button>
-
-                    {/* Delivery Info */}
-                    <p className="font-400 text-xs text-[#A8A8A8] font-dm-mono text-center">
-                        DELIVERY CHARGES ARE
-                    </p>
 
                     {/* Location */}
                     {(product.user.city || product.user.state) && (

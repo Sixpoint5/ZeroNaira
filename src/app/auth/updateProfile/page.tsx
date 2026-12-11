@@ -11,31 +11,23 @@ import { useToast } from "@/contexts/ToastContext"
 export default function UpdateProfile() {
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [error, setError] = useState("")
-    const { isLoggedIn, user, refreshAuth } = useAuth()
+    const { isLoggedIn, user, refreshAuth, isLoading } = useAuth()
     const router = useRouter()
     const toast = useToast()
 
-    // Form data
-    const [email, setEmail] = useState("")
-    const [newEmail, setNewEmail] = useState("")
-    const [firstname, setFirstname] = useState("")
-    const [lastname, setLastname] = useState("")
+    const [draftEmail, setDraftEmail] = useState<string | null>(null)
+    const [draftFirstname, setDraftFirstname] = useState<string | null>(null)
+    const [draftLastname, setDraftLastname] = useState<string | null>(null)
 
-    // Load user data on mount
+    const newEmail = draftEmail ?? user?.email ?? ""
+    const firstname = draftFirstname ?? user?.firstname ?? ""
+    const lastname = draftLastname ?? user?.lastname ?? ""
+
     useEffect(() => {
-        if (!isLoggedIn) {
+        if (!isLoading && !isLoggedIn) {
             router.push("/auth/login")
-            return
         }
-
-        // Pre-populate with user's current data
-        if (user) {
-            setEmail(user.email || "")
-            setNewEmail(user.email || "")
-            setFirstname(user.firstname || "")
-            setLastname(user.lastname || "")
-        }
-    }, [isLoggedIn, user, router])
+    }, [isLoading, isLoggedIn, router])
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault()
@@ -43,9 +35,7 @@ export default function UpdateProfile() {
         setError("")
 
         try {
-            // Create FormData and submit
             const formData = new FormData()
-            formData.append("email", email)
             formData.append("newEmail", newEmail)
             formData.append("firstname", firstname)
             formData.append("lastname", lastname)
@@ -57,13 +47,23 @@ export default function UpdateProfile() {
                 await refreshAuth()
                 router.push("/profile")
             } else {
-                toast.error(result.error || "Update failed")
+                const msg = result.error || "Update failed"
+                setError(msg)
+                toast.error(msg)
                 setIsSubmitting(false)
             }
         } catch (err) {
             toast.error(err instanceof Error ? err.message : "Update failed")
             setIsSubmitting(false)
         }
+    }
+
+    if (isLoading) {
+        return (
+            <div className="flex flex-col min-h-screen w-full items-center justify-center">
+                <p className="font-400 text-l text-[#A8A8A8] font-dm-mono">Loading...</p>
+            </div>
+        )
     }
 
     return (
@@ -106,7 +106,7 @@ export default function UpdateProfile() {
                         name="firstname"
                         placeholder="First Name"
                         value={firstname}
-                        onChange={(e) => setFirstname(e.target.value)}
+                        onChange={(e) => setDraftFirstname(e.target.value)}
                         required
                     />
 
@@ -120,7 +120,7 @@ export default function UpdateProfile() {
                         name="lastname"
                         placeholder="Last Name"
                         value={lastname}
-                        onChange={(e) => setLastname(e.target.value)}
+                        onChange={(e) => setDraftLastname(e.target.value)}
                         required
                     />
 
@@ -134,7 +134,7 @@ export default function UpdateProfile() {
                         name="email"
                         placeholder="Email Address"
                         value={newEmail}
-                        onChange={(e) => setNewEmail(e.target.value)}
+                        onChange={(e) => setDraftEmail(e.target.value)}
                         required
                     />
 

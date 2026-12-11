@@ -1,23 +1,27 @@
 "use client"
 
 import Image from "next/image"
-import { useState, useEffect, FormEvent } from "react"
+import { useState, useEffect, useRef, FormEvent } from "react"
 import { updateAddress } from "@/app/actions/user"
 import { useAuth } from "@/contexts/AuthContext"
 import Link from "next/link"
-import {
-    GetCountries,
-    GetState,
-    GetCity,
-} from "react-country-state-city"
 import { useRouter } from "next/navigation"
 import { useToast } from "@/contexts/ToastContext"
 import AddressAutocomplete from "@/app/components/AddressAutocomplete"
+import {
+    getCountriesCached,
+    getStatesCached,
+    getCitiesCached,
+    prefetchLocationDatasets,
+    type CountryOption,
+    type StateOption,
+    type CityOption,
+} from "@/lib/locations"
 
 export default function UpdateAddress() {
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [error, setError] = useState("")
-    const { isLoggedIn, user, refreshAuth } = useAuth()
+    const { isLoggedIn, user, refreshAuth, isLoading } = useAuth()
     const router = useRouter()
     const toast = useToast()
 
@@ -33,70 +37,97 @@ export default function UpdateAddress() {
     const [phone, setPhone] = useState("")
     const [address, setAddress] = useState("")
 
-    // Location data
-    const [countriesList, setCountriesList] = useState<any[]>([])
-    const [statesList, setStatesList] = useState<any[]>([])
-    const [citiesList, setCitiesList] = useState<any[]>([])
+    // Location data & loading flags
+    const [countriesList, setCountriesList] = useState<CountryOption[]>([])
+    const [statesList, setStatesList] = useState<StateOption[]>([])
+    const [citiesList, setCitiesList] = useState<CityOption[]>([])
+    const [isLoadingCountries, setIsLoadingCountries] = useState(true)
+    const [isLoadingStates, setIsLoadingStates] = useState(false)
+    const [isLoadingCities, setIsLoadingCities] = useState(false)
 
-    // Load countries and populate user data on mount
+    const hasInitializedRef = useRef(false)
+    const stateReqIdRef = useRef(0)
+    const cityReqIdRef = useRef(0)
+
+    // Warm location datasets once on mount
     useEffect(() => {
+        prefetchLocationDatasets()
+    }, [])
+
+    // Load countries and populate user data once auth finishes loading
+    useEffect(() => {
+        if (isLoading) return
+
+        if (!isLoggedIn) {
+            router.push("/auth/login")
+            return
+        }
+
+        if (hasInitializedRef.current || !user) return
+        hasInitializedRef.current = true
+
         const loadData = async () => {
-            if (!isLoggedIn) {
-                router.push("/auth/login")
-                return
-            }
+            setEmail(user.email || "")
+            setAddress(user.address || "")
+            setPostalcode(user.postalcode || "")
+            setPhone(user.phone || "")
+            setCountry(user.country || "")
+            setState(user.state || "")
+            setCity(user.city || "")
 
-            // Pre-populate with user's current data
-            if (user) {
-                setEmail(user.email || "")
-                setAddress(user.address || "")
-                setPostalcode(user.postalcode || "")
-                setPhone(user.phone || "")
-            }
+            try {
+                setIsLoadingCountries(true)
+                const countries = await getCountriesCached()
+                setCountriesList(countries)
 
-            // Load countries
-            const countries = await GetCountries()
-            setCountriesList(countries)
+                if (user.country) {
+                    const userCountry = countries.find((c) => c.name === user.country)
+                    if (userCountry) {
+                        setCountryId(userCountry.id)
+                        setCountry(userCountry.name)
 
-            // If user has existing location data, try to pre-select it
-            if (user?.country) {
-                const userCountry = countries.find((c: any) => c.name === user.country)
-                if (userCountry) {
-                    setCountryId(userCountry.id)
-                    setCountry(userCountry.name)
+                        setIsLoadingStates(true)
+                        const states = await getStatesCached(userCountry.id)
+                        setStatesList(states)
+                        setIsLoadingStates(false)
 
-                    // Load states for the country
-                    const states = await GetState(userCountry.id)
-                    setStatesList(states)
+                        if (user.state) {
+                            const userState = states.find((s) => s.name === user.state)
+                            if (userState) {
+                                setStateId(userState.id)
+                                setState(userState.name)
 
-                    if (user?.state) {
-                        const userState = states.find((s: any) => s.name === user.state)
-                        if (userState) {
-                            setStateId(userState.id)
-                            setState(userState.name)
+                                setIsLoadingCities(true)
+                                const cities = await getCitiesCached(userCountry.id, userState.id)
+                                setCitiesList(cities)
+                                setIsLoadingCities(false)
 
-                            // Load cities for the state
-                            const cities = await GetCity(userCountry.id, userState.id)
-                            setCitiesList(cities)
-
-                            if (user?.city) {
-                                const userCity = cities.find((c: any) => c.name === user.city)
-                                if (userCity) {
-                                    setCityId(userCity.id)
-                                    setCity(userCity.name)
+                                if (user.city) {
+                                    const userCity = cities.find((c) => c.name === user.city)
+                                    if (userCity) {
+                                        setCityId(userCity.id)
+                                        setCity(userCity.name)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } catch (err) {
+                console.error("Error loading location data:", err)
+                toast.error("Failed to load location options")
+            } finally {
+                setIsLoadingCountries(false)
+                setIsLoadingStates(false)
+                setIsLoadingCities(false)
             }
         }
 
         loadData()
-    }, [isLoggedIn, user, router])
+    }, [isLoading, isLoggedIn, user, router, toast])
 
     const handleCountryChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const selectedId = parseInt(e.target.value)
+        const selectedId = Number(e.target.value) || 0
         const selectedCountry = countriesList.find((c) => c.id === selectedId)
 
         setCountryId(selectedId)
@@ -107,19 +138,36 @@ export default function UpdateAddress() {
         setState("")
         setCityId(0)
         setCity("")
+        setStatesList([])
         setCitiesList([])
+        cityReqIdRef.current += 1
+        setIsLoadingCities(false)
 
-        // Load states for selected country
-        if (selectedId) {
-            const states = await GetState(selectedId)
-            setStatesList(states)
-        } else {
-            setStatesList([])
+        if (!selectedId) {
+            stateReqIdRef.current += 1
+            setIsLoadingStates(false)
+            return
+        }
+
+        const reqId = ++stateReqIdRef.current
+        setIsLoadingStates(true)
+        try {
+            const states = await getStatesCached(selectedId)
+            if (stateReqIdRef.current === reqId) {
+                setStatesList(states)
+            }
+        } catch (err) {
+            console.error("Failed to load states:", err)
+            toast.error("Failed to load states")
+        } finally {
+            if (stateReqIdRef.current === reqId) {
+                setIsLoadingStates(false)
+            }
         }
     }
 
     const handleStateChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const selectedId = parseInt(e.target.value)
+        const selectedId = Number(e.target.value) || 0
         const selectedState = statesList.find((s) => s.id === selectedId)
 
         setStateId(selectedId)
@@ -128,18 +176,36 @@ export default function UpdateAddress() {
         // Reset city
         setCityId(0)
         setCity("")
+        setCitiesList([])
 
-        // Load cities for selected state
-        if (selectedId) {
-            const cities = await GetCity(countryId, selectedId)
-            setCitiesList(cities)
-        } else {
-            setCitiesList([])
+        if (!selectedId || !countryId) {
+            cityReqIdRef.current += 1
+            setIsLoadingCities(false)
+            return
+        }
+
+        const reqId = ++cityReqIdRef.current
+        setIsLoadingCities(true)
+        try {
+            const cities = await getCitiesCached(countryId, selectedId)
+            if (cityReqIdRef.current === reqId) {
+                setCitiesList(cities)
+                if (cities.length === 0 && selectedState?.name) {
+                    setCity(selectedState.name)
+                }
+            }
+        } catch (err) {
+            console.error("Failed to load cities:", err)
+            toast.error("Failed to load cities")
+        } finally {
+            if (cityReqIdRef.current === reqId) {
+                setIsLoadingCities(false)
+            }
         }
     }
 
     const handleCityChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const selectedId = parseInt(e.target.value)
+        const selectedId = Number(e.target.value) || 0
         const selectedCity = citiesList.find((c) => c.id === selectedId)
 
         setCityId(selectedId)
@@ -152,13 +218,12 @@ export default function UpdateAddress() {
         setError("")
 
         try {
-            // Create FormData and submit
             const formData = new FormData()
             formData.append("email", email)
             formData.append("phone", phone)
             formData.append("country", country)
             formData.append("state", state)
-            formData.append("city", city)
+            formData.append("city", city || state)
             formData.append("postalcode", postalcode)
             formData.append("address", address)
 
@@ -176,6 +241,14 @@ export default function UpdateAddress() {
             toast.error(err instanceof Error ? err.message : "Update failed")
             setIsSubmitting(false)
         }
+    }
+
+    if (isLoading) {
+        return (
+            <div className="flex flex-col min-h-screen w-full items-center justify-center">
+                <p className="font-400 text-l text-[#A8A8A8] font-dm-mono">Loading...</p>
+            </div>
+        )
     }
 
     return (
@@ -225,17 +298,20 @@ export default function UpdateAddress() {
                         COUNTRY
                     </label>
                     <select
-                        className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer"
+                        className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
                         id="country"
                         name="country"
-                        value={countryId}
+                        value={countryId || ""}
                         onChange={handleCountryChange}
+                        disabled={isLoadingCountries}
                         required
                     >
-                        <option value="">Select Country</option>
-                        {countriesList.map((country) => (
-                            <option key={country.id} value={country.id}>
-                                {country.name}
+                        <option value="">
+                            {isLoadingCountries ? "Loading countries..." : "Select Country"}
+                        </option>
+                        {countriesList.map((c) => (
+                            <option key={c.id} value={c.id}>
+                                {c.name}
                             </option>
                         ))}
                     </select>
@@ -247,18 +323,20 @@ export default function UpdateAddress() {
                                 STATE
                             </label>
                             <select
-                                className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer w-full"
+                                className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer w-full disabled:bg-gray-100 disabled:cursor-not-allowed"
                                 id="state"
                                 name="state"
-                                value={stateId}
+                                value={stateId || ""}
                                 onChange={handleStateChange}
-                                disabled={!countryId}
-                                required
+                                disabled={!countryId || isLoadingStates}
+                                required={statesList.length > 0}
                             >
-                                <option value="">Select State</option>
-                                {statesList.map((state) => (
-                                    <option key={state.id} value={state.id}>
-                                        {state.name}
+                                <option value="">
+                                    {isLoadingStates ? "Loading states..." : "Select State"}
+                                </option>
+                                {statesList.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                        {s.name}
                                     </option>
                                 ))}
                             </select>
@@ -269,18 +347,24 @@ export default function UpdateAddress() {
                                 CITY
                             </label>
                             <select
-                                className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer w-full"
+                                className="font-400 text-sm text-black font-dm-mono border border-[#CFCFCF] px-2 py-1 outline-none bg-white cursor-pointer w-full disabled:bg-gray-100 disabled:cursor-not-allowed"
                                 id="city"
                                 name="city"
-                                value={cityId}
+                                value={cityId || ""}
                                 onChange={handleCityChange}
-                                disabled={!stateId}
-                                required
+                                disabled={!stateId || isLoadingCities || citiesList.length === 0}
+                                required={citiesList.length > 0}
                             >
-                                <option value="">Select City</option>
-                                {citiesList.map((city) => (
-                                    <option key={city.id} value={city.id}>
-                                        {city.name}
+                                <option value="">
+                                    {isLoadingCities
+                                        ? "Loading cities..."
+                                        : stateId && citiesList.length === 0
+                                        ? state || "No cities listed"
+                                        : "Select City"}
+                                </option>
+                                {citiesList.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        {c.name}
                                     </option>
                                 ))}
                             </select>
