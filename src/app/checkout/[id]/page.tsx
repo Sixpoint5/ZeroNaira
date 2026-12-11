@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef } from "react"
+import { Suspense, useState, useEffect, useCallback, useRef } from "react"
 import { useParams, useRouter, useSearchParams } from "next/navigation"
 import { useAuth, useToast } from "@/contexts"
 import { getClaimById } from "@/app/actions/product"
@@ -122,7 +122,7 @@ interface Product {
     }
 }
 
-export default function CheckoutPage(){
+function CheckoutContent(){
     const params = useParams()
     const router = useRouter()
     const searchParams = useSearchParams()
@@ -477,5 +477,21 @@ export default function CheckoutPage(){
                 )}
             </div>
         </div>
+    )
+}
+
+export default function CheckoutPage() {
+    return (
+        <Suspense
+            fallback={
+                <div className="flex items-center justify-center min-h-screen">
+                    <p className="font-400 text-sm text-[#A8A8A8] font-dm-mono">
+                        LOADING...
+                    </p>
+                </div>
+            }
+        >
+            <CheckoutContent />
+        </Suspense>
     )
 }

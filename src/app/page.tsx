@@ -4,7 +4,7 @@ import SearchFilterBar from "./components/SearchFilterBar"
 import Image from "next/image"
 import ProductCard from "./components/ProductCard"
 import { useSearchParams } from "next/navigation"
-import { useEffect, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 
 interface Product {
   id: string
@@ -32,7 +32,7 @@ interface Product {
   }
 }
 
-export default function Home() {
+function HomeContent() {
   const searchParams = useSearchParams()
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
@@ -115,4 +115,20 @@ export default function Home() {
       </div>
     </div>
   );
+}
+
+export default function Home() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center min-h-screen">
+          <p className="font-400 text-sm text-[#A8A8A8] font-dm-mono">
+            LOADING PRODUCTS...
+          </p>
+        </div>
+      }
+    >
+      <HomeContent />
+    </Suspense>
+  )
 }
